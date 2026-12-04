@@ -14,20 +14,19 @@ CTX_TEST_DSN ?= postgres://ctx:ctx-dev-only@127.0.0.1:5433/ctx_test?sslmode=disa
 
 help:
 	@echo "make db         start postgres only"
-	@echo "make run        run ctxd against local postgres"
-	@echo "make build      build bin/ctxd and bin/ctx"
+	@echo "make run        run qclip serve against local postgres"
+	@echo "make build      build bin/qclip"
 	@echo "make app        build the macOS menu bar app (dist/QClip.app)"
 	@echo "make install    build and install to /Applications, then open"
 	@echo "make icon       regenerate assets/icon-1024.png + macapp/Resources/AppIcon.icns"
 	@echo "make token      issue a device token"
 	@echo "make test       run unit tests"
-	@echo "make up         docker compose up (db + ctxd)"
+	@echo "make up         docker compose up (db + qclip)"
 	@echo "make down       docker compose down"
 	@echo "make mcp-config print the Claude Code MCP config"
 
 build:
-	CGO_ENABLED=0 go build -trimpath -o bin/ctxd ./cmd/ctxd
-	CGO_ENABLED=0 go build -trimpath -o bin/ctx   ./cmd/ctx
+	CGO_ENABLED=0 go build -trimpath -o bin/qclip ./cmd/qclip
 
 icon:
 	$(PYTHON) assets/icon.py
@@ -52,11 +51,11 @@ run:
 	CTX_PUBLIC_URL=$(CTX_PUBLIC_URL) \
 	CTX_BLOB_DIR=$(CTX_BLOB_DIR) \
 	CTX_KEK=$(CTX_KEK) \
-	go run ./cmd/ctxd serve
+	go run ./cmd/qclip serve
 
 token:
 	CTX_DATABASE_URL=$(CTX_DATABASE_URL) CTX_KEK=$(CTX_KEK) \
-	go run ./cmd/ctxd token $${NAME:-device}
+	go run ./cmd/qclip token $${NAME:-device}
 
 test:
 	@docker compose exec -T db psql -U ctx -d ctx -tAc "select 1 from pg_database where datname='ctx_test'" | grep -q 1 \
@@ -76,10 +75,10 @@ down:
 	docker compose down
 
 logs:
-	docker compose logs -f ctxd
+	docker compose logs -f qclip
 
 mcp-config: build
-	./bin/ctx mcp-config
+	./bin/qclip mcp-config
 
 clean:
 	rm -rf bin data

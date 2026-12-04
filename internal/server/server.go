@@ -1,12 +1,12 @@
-// Command ctxd 是 QClip 的服务端。
+// Package server 实现 QClip 的服务端子命令。
 //
 // 子命令：
 //
-//	ctxd serve    启动 HTTP 服务（默认）
-//	ctxd token    签发一枚新的设备令牌
-//	ctxd sweep    立即清理一次过期条目
-//	ctxd version  打印版本
-package main
+//	qclip serve    启动 HTTP 服务（默认）
+//	qclip token    签发一枚新的设备令牌
+//	qclip sweep    立即清理一次过期条目
+//	qclip version  打印版本
+package server
 
 import (
 	"bufio"
@@ -30,66 +30,55 @@ import (
 	"github.com/sky/cloud-clipdaboard/internal/httpapi"
 	"github.com/sky/cloud-clipdaboard/internal/sign"
 	"github.com/sky/cloud-clipdaboard/internal/store"
+	"github.com/sky/cloud-clipdaboard/internal/version"
 )
 
-const version = "0.2.0"
+// Version 是服务端版本号（与服务端 HTTP 的 version 字段一致）。
+const Version = version.Version
 
-func main() {
-	cmd := "serve"
-	if len(os.Args) > 1 {
-		cmd = os.Args[1]
+// Run 执行服务端子命令。参数是 os.Args[1:] 去掉子命令后的剩余部分。
+func Run(args []string) error {
+	if len(args) == 0 {
+		return errors.New("missing server command")
 	}
-
+	cmd, rest := args[0], args[1:]
 	switch cmd {
 	case "serve":
-		if err := runServe(); err != nil {
-			fatal(err)
-		}
+		return runServe()
 	case "token":
-		if err := runToken(); err != nil {
-			fatal(err)
-		}
+		return runToken(rest)
 	case "owner":
-		if err := runOwner(); err != nil {
-			fatal(err)
-		}
+		return runOwner(rest)
 	case "passwd":
-		if err := runPasswd(); err != nil {
-			fatal(err)
-		}
+		return runPasswd(rest)
 	case "tenant":
-		if err := runTenant(); err != nil {
-			fatal(err)
-		}
+		return runTenant(rest)
 	case "reindex":
-		if err := runReindex(); err != nil {
-			fatal(err)
-		}
+		return runReindex()
 	case "sweep":
-		if err := runSweep(); err != nil {
-			fatal(err)
-		}
+		return runSweep()
 	case "version":
-		fmt.Println("ctxd", version)
-	case "-h", "--help", "help":
-		fmt.Print(usage)
+		fmt.Println("qclip", Version)
+		return nil
 	default:
-		fmt.Fprintf(os.Stderr, "ctxd: unknown command %q\n\n%s", cmd, usage)
-		os.Exit(2)
+		return fmt.Errorf("unknown server command %q", cmd)
 	}
 }
 
-const usage = `ctxd — QClip server
+// Usage 返回服务端子命令帮助。
+func Usage() string { return usage }
+
+const usage = `qclip — QClip server
 
 usage:
-  ctxd [serve]      start the HTTP server
-  ctxd token NAME [--tenant HANDLE]   issue a new device token
-  ctxd owner HANDLE   make HANDLE the sole owner (admin) of this instance
-  ctxd passwd [--tenant HANDLE]    set the login password for an account
-  ctxd tenant create HANDLE   create another tenant (for family / team sharing)
-  ctxd reindex      backfill embeddings + summaries for existing items
-  ctxd sweep        delete expired transient items now
-  ctxd version
+  qclip [serve]      start the HTTP server
+  qclip token NAME [--tenant HANDLE]   issue a new device token
+  qclip owner HANDLE   make HANDLE the sole owner (admin) of this instance
+  qclip passwd [--tenant HANDLE]    set the login password for an account
+  qclip tenant create HANDLE   create another tenant (for family / team sharing)
+  qclip reindex      backfill embeddings + summaries for existing items
+  qclip sweep        delete expired transient items now
+  qclip version
 
 environment:
   CTX_DATABASE_URL   postgres DSN (required)
@@ -207,7 +196,7 @@ func runServe() error {
 		MaxUpload: cfg.MaxUpload,
 		TTL:       cfg.TTL,
 		Logger:    log,
-		Version:   version,
+		Version:   Version,
 	})
 
 	srv := &http.Server{
@@ -223,7 +212,7 @@ func runServe() error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Info("ctxd listening", "addr", cfg.Addr, "public_url", cfg.PublicURL, "ttl_hours", int(cfg.TTL.Hours()))
+		log.Info("qclip listening", "addr", cfg.Addr, "public_url", cfg.PublicURL, "ttl_hours", int(cfg.TTL.Hours()))
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -269,17 +258,17 @@ func sweepLoop(ctx context.Context, st *store.Store, log *slog.Logger) {
 	}
 }
 
-func runToken() error {
+func runToken(args []string) error {
 	name := "device"
 	tenantHandle := ""
-	for i := 2; i < len(os.Args); i++ {
-		if os.Args[i] == "--tenant" && i+1 < len(os.Args) {
-			tenantHandle = os.Args[i+1]
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--tenant" && i+1 < len(args) {
+			tenantHandle = args[i+1]
 			i++
 			continue
 		}
-		if len(os.Args[i]) > 0 && os.Args[i][0] != '-' {
-			name = os.Args[i]
+		if len(args[i]) > 0 && args[i][0] != '-' {
+			name = args[i]
 		}
 	}
 
@@ -297,7 +286,7 @@ func runToken() error {
 		tenantID, err = st.TenantIDByHandle(ctx, tenantHandle)
 	}
 	if err != nil {
-		return fmt.Errorf("找不到租户（先启动一次 ctxd serve 完成初始化）: %w", err)
+		return fmt.Errorf("找不到租户（先启动一次 qclip serve 完成初始化）: %w", err)
 	}
 	token, err := st.CreateDevice(ctx, tenantID, name, "cli")
 	if err != nil {
@@ -310,11 +299,11 @@ func runToken() error {
 // runTenant 创建第二个租户。M2 的共享是租户之间的，所以需要一个真实的接收方。
 // runPasswd 设置登录密码。交互式输入两次，避免手滑。
 // runOwner 显式移交/修复管理员。
-func runOwner() error {
-	if len(os.Args) < 3 {
-		return errors.New("usage: ctxd owner HANDLE")
+func runOwner(args []string) error {
+	if len(args) < 1 {
+		return errors.New("usage: qclip owner HANDLE")
 	}
-	handle := os.Args[2]
+	handle := args[0]
 	_, st, _, err := bootstrap()
 	if err != nil {
 		return err
@@ -330,11 +319,11 @@ func runOwner() error {
 	return nil
 }
 
-func runPasswd() error {
+func runPasswd(args []string) error {
 	handle := ""
-	for i := 2; i < len(os.Args); i++ {
-		if os.Args[i] == "--tenant" && i+1 < len(os.Args) {
-			handle = os.Args[i+1]
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--tenant" && i+1 < len(args) {
+			handle = args[i+1]
 			i++
 		}
 	}
@@ -353,7 +342,7 @@ func runPasswd() error {
 		tenantID, err = st.TenantIDByHandle(ctx, handle)
 	}
 	if err != nil {
-		return errors.New("找不到账号（先启动一次 ctxd serve 完成初始化）")
+		return errors.New("找不到账号（先启动一次 qclip serve 完成初始化）")
 	}
 
 	first, err := readSecret("新密码：")
@@ -410,11 +399,11 @@ func newRandomPassword() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-func runTenant() error {
-	if len(os.Args) < 3 || os.Args[2] != "create" || len(os.Args) < 4 {
-		return errors.New("usage: ctxd tenant create HANDLE")
+func runTenant(args []string) error {
+	if len(args) < 2 || args[0] != "create" {
+		return errors.New("usage: qclip tenant create HANDLE")
 	}
-	handle := os.Args[3]
+	handle := args[1]
 
 	_, st, _, err := bootstrap()
 	if err != nil {
@@ -488,9 +477,4 @@ func runSweep() error {
 	}
 	fmt.Printf("swept %d expired item(s)\n", n)
 	return nil
-}
-
-func fatal(err error) {
-	fmt.Fprintln(os.Stderr, "ctxd:", err)
-	os.Exit(1)
 }

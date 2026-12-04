@@ -35,7 +35,7 @@ echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)" > deploy/.env
 ```bash
 cd deploy
 docker compose -f docker-compose.prod.yml up -d --build
-docker compose -f docker-compose.prod.yml logs -f ctxd
+docker compose -f docker-compose.prod.yml logs -f qclip
 ```
 
 首次启动会打印 **账号密码 + bootstrap token**，只打印一次：
@@ -50,7 +50,7 @@ level=WARN msg="fresh database: credentials created ..." handle=default password
 然后**立刻改密码**：
 
 ```bash
-docker compose -f docker-compose.prod.yml exec ctxd ctxd passwd
+docker compose -f docker-compose.prod.yml exec qclip qclip passwd
 ```
 
 ## 5. 之后

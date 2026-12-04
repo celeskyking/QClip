@@ -1,7 +1,7 @@
 # 本地开发用的最小栈：Postgres + ctxd。
 #
 # 注意：5432 被占用的机器很多，所以宿主机映射到 5433。
-# 生产环境请把 db 换成托管 Postgres，ctxd 前面加 Caddy 做 TLS。
+# 生产环境请把 db 换成托管 Postgres，qclip 前面加 Caddy 做 TLS。
 
 services:
   db:
@@ -20,7 +20,7 @@ services:
       timeout: 3s
       retries: 20
 
-  ctxd:
+  qclip:
     build: .
     depends_on:
       db:

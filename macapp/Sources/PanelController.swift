@@ -263,7 +263,7 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
             showState(
                 symbol: "link.badge.plus",
                 title: "还没连接服务器",
-                subtitle: "填上地址和令牌就能开始用。\n令牌用 `ctxd token` 生成。",
+                subtitle: "填上地址和令牌就能开始用。\n令牌用 `qclip token` 生成。",
                 actionTitle: "打开设置"
             ) { [weak self] in
                 self?.suppressResign = true

@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"bytes"
@@ -21,7 +21,7 @@ import (
 
 func cmdThread(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: ctx thread list | create <title> | add <thread> <item> | show <thread>")
+		return errors.New("usage: qclip thread list | create <title> | add <thread> <item> | show <thread>")
 	}
 	c, err := newClient()
 	if err != nil {
@@ -59,7 +59,7 @@ func cmdThread(args []string) error {
 
 	case "create":
 		if len(args) < 2 {
-			return errors.New("usage: ctx thread create <title>")
+			return errors.New("usage: qclip thread create <title>")
 		}
 		body, _ := json.Marshal(map[string]string{"title": strings.Join(args[1:], " ")})
 		resp, err := c.do(http.MethodPost, "/v1/threads", bytes.NewReader(body), "application/json")
@@ -77,7 +77,7 @@ func cmdThread(args []string) error {
 
 	case "add":
 		if len(args) < 3 {
-			return errors.New("usage: ctx thread add <thread> <item>")
+			return errors.New("usage: qclip thread add <thread> <item>")
 		}
 		body, _ := json.Marshal(map[string]string{"item_id": args[2]})
 		resp, err := c.do(http.MethodPost, "/v1/threads/"+args[1]+"/items", bytes.NewReader(body), "application/json")
@@ -92,7 +92,7 @@ func cmdThread(args []string) error {
 
 	case "show":
 		if len(args) < 2 {
-			return errors.New("usage: ctx thread show <thread>")
+			return errors.New("usage: qclip thread show <thread>")
 		}
 		resp, err := c.do(http.MethodGet, "/v1/threads/"+args[1], nil, "")
 		if err != nil {
@@ -120,7 +120,7 @@ func cmdThread(args []string) error {
 		}
 		fmt.Printf("%s  %d 条%s\n", out.Thread.Title, out.Thread.ItemCount, suffix)
 		for i, it := range out.Items {
-			fmt.Printf("  %2d. [%s] %s  %s\n", i+1, it.Kind, truncate(it.Title, 40), shortID(it.ID))
+			fmt.Printf("  %2d. [%s] %s  %s\n", i+1, it.Kind, truncate(it.Title, 40), it.ID)
 		}
 		return nil
 
@@ -141,7 +141,7 @@ func cmdShare(args []string) error {
 		return err
 	}
 	if len(pos) < 2 || *to == "" {
-		return errors.New("usage: ctx share <item|thread> <ID> --to <handle> [--live] [--expires-in 24]")
+		return errors.New("usage: qclip share <item|thread> <ID> --to <handle> [--live] [--expires-in 24]")
 	}
 	kind := pos[0]
 	if kind != "item" && kind != "thread" {
@@ -188,7 +188,7 @@ func cmdShare(args []string) error {
 
 func cmdUnshare(args []string) error {
 	if len(args) < 1 {
-		return errors.New("usage: ctx unshare <grant-id>")
+		return errors.New("usage: qclip unshare <grant-id>")
 	}
 	c, err := newClient()
 	if err != nil {

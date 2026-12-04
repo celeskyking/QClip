@@ -8,8 +8,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ctxd ./cmd/ctxd \
- && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ctx   ./cmd/ctx
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/qclip ./cmd/qclip
 
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata \
@@ -17,8 +16,7 @@ RUN apk add --no-cache ca-certificates tzdata \
  && mkdir -p /data/blobs \
  && chown -R ctx:ctx /data
 
-COPY --from=build /out/ctxd /usr/local/bin/ctxd
-COPY --from=build /out/ctx  /usr/local/bin/ctx
+COPY --from=build /out/qclip /usr/local/bin/qclip
 
 USER ctx
 WORKDIR /data
@@ -26,5 +24,5 @@ ENV CTX_ADDR=0.0.0.0:8787 \
     CTX_BLOB_DIR=/data/blobs
 
 EXPOSE 8787
-ENTRYPOINT ["ctxd"]
+ENTRYPOINT ["qclip"]
 CMD ["serve"]

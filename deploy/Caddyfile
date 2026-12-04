@@ -1,4 +1,4 @@
-# 生产入口：Caddy 负责 TLS，ctxd 只监听容器内网。
+# 生产入口：Caddy 负责 TLS，qclip 只监听容器内网。
 #
 # 把 ctx.example.com 换成你的域名，确保 A 记录已指向这台机器；
 # Caddy 会自动申请并续期证书（第一次启动需要 80/443 可达）。
@@ -19,7 +19,7 @@ ctx.example.com {
 	# 	}
 	# }
 
-	reverse_proxy ctxd:8787 {
+	reverse_proxy qclip:8787 {
 		# 让后端知道真实协议，cookie 的 Secure 标志依赖它
 		header_up X-Forwarded-Proto {scheme}
 		header_up X-Forwarded-For {remote_host}

@@ -16,7 +16,7 @@
       │  分享 / 快捷指令
       ▼
    ┌──────────┐        ┌──────────────┐
-   │  ctxd    │◀──MCP──│ Claude Code  │   "按我最近复制的内容做调研"
+   │  qclip    │◀──MCP──│ Claude Code  │   "按我最近复制的内容做调研"
    │  (VPS)   │        └──────────────┘
    └──────────┘
       ▲  密文落库、TTL 清理、租户隔离
@@ -66,14 +66,14 @@ export CTX_TOKEN=xxxxx
 export CTX_URL=http://127.0.0.1:8787
 ```
 
-或者一条命令全上容器：`make up`（然后 `docker compose logs ctxd` 找 token）。
+或者一条命令全上容器：`make up`（然后 `docker compose logs qclip` 找 token）。
 
 ## 登录与账号
 
 Web 端**不再粘贴令牌**，改用账号密码登录：
 
 - 首次启动会自动生成一个随机密码并**只打印一次**（和 bootstrap token 一起）
-- 改密码：`ctxd passwd [--tenant HANDLE]`
+- 改密码：`qclip passwd [--tenant HANDLE]`
 - 密码用 PBKDF2-HMAC-SHA256 / 60 万轮加盐哈希，库里只有哈希，不可逆
 - 登录成功下发 **HttpOnly + SameSite=Lax** 的会话 cookie，有效期 7 天
 - 会话在服务端可撤销：退出登录、或在管理页「退出其他设备」即刻失效
@@ -94,34 +94,34 @@ CSP 是 `default-src 'none'`，只允许同源脚本与样式（页面里没有�
 
 ```bash
 # 存一段文字
-echo "https://github.com/volcengine/OpenViking" | ./bin/ctx put -kind link
+echo "https://github.com/volcengine/OpenViking" | ./bin/qclip put -kind link
 
 # 存一个文件（超过 256KB 会自动走分片上传）
-./bin/ctx put -title "调研报告" ./report.md
+./bin/qclip put -title "调研报告" ./report.md
 
 # 看最近 5 条
-./bin/ctx recent -n 5
+./bin/qclip recent -n 5
 
 # 取回内容
-./bin/ctx get <id>
-./bin/ctx pull <id> -o report.md
+./bin/qclip get <id>
+./bin/qclip pull <id> -o report.md
 
 # 放回系统剪贴板（然后在任意 App 里 Cmd+V）
-./bin/ctx copy <id>
-./bin/ctx copy <id> -clear-after 60   # 60 秒后自动清空，适合密码类内容
+./bin/qclip copy <id>
+./bin/qclip copy <id> -clear-after 60   # 60 秒后自动清空，适合密码类内容
 
 # 永久保留（跳过 7 天 TTL）
-./bin/ctx promote <id>
+./bin/qclip promote <id>
 ```
 
 ## 两个方向，缺一不可
 
 这个产品有两条腿，很容易只做一条：
 
-- **存进去**：`ctx put` / iOS 快捷指令 / 桌面监听 → 落到 inbox，7 天后自动消失。
-- **读出来**：`ctx copy` 写回系统剪贴板；MCP 让 agent 按 id 读走。
+- **存进去**：`qclip put` / iOS 快捷指令 / 桌面监听 → 落到 inbox，7 天后自动消失。
+- **读出来**：`qclip copy` 写回系统剪贴板；MCP 让 agent 按 id 读走。
 
-`ctx copy` 对文本是精确的（写进去多少字节，`pbpaste` 就还回多少字节）。**文件与图片目前退化成"复制路径"**：macOS 上把文件真正放进剪贴板需要 NSPasteboard 写 NSURL，命令行没有可靠实现，`osascript` 的写法实测会静默产生空剪贴板。这块要等 M1.5 的托盘 App，`Cmd+V` 直接粘出附件只有原生代码做得到。
+`qclip copy` 对文本是精确的（写进去多少字节，`pbpaste` 就还回多少字节）。**文件与图片目前退化成"复制路径"**：macOS 上把文件真正放进剪贴板需要 NSPasteboard 写 NSURL，命令行没有可靠实现，`osascript` 的写法实测会静默产生空剪贴板。这块要等 M1.5 的托盘 App，`Cmd+V` 直接粘出附件只有原生代码做得到。
 
 ## Mac 菜单栏 App（⌥⌘V）
 
@@ -219,7 +219,7 @@ CTX_BLOB_S3_PATH_STYLE=false   # MinIO / 部分 R2 需要 true
   （`idf = ln(1 + (N-df+0.5)/(df+0.5))`，k1=1.2、b=0.75），不用 `ts_rank_cd` 那种启发式
 - 返回 `score` + **命中片段 snippet**，结果可解释
 - `sensitivity=no_agent`、已过期、已删除的内容不建索引也不参与检索
-- 索引异步生成，`ctxd reindex` 给存量补索引；单条正文 > 1MB 只索引标题
+- 索引异步生成，`qclip reindex` 给存量补索引；单条正文 > 1MB 只索引标题
 
 ```bash
 curl -b cookie --get --data-urlencode 'q=文件系统' http://127.0.0.1:8787/v1/search
@@ -234,22 +234,22 @@ curl -b cookie --get --data-urlencode 'q=文件系统' http://127.0.0.1:8787/v1/
 
 ```bash
 # 建一个调研线程，把已有条目加进去
-ctx thread create "OpenViking 调研"
-ctx thread add <thread-id> <item-id>
-ctx thread show <thread-id>
+qclip thread create "OpenViking 调研"
+qclip thread add <thread-id> <item-id>
+qclip thread show <thread-id>
 
 # 共享给另一个用户（快照：只共享当下的条目）
-ctx share thread <thread-id> --to alice
+qclip share thread <thread-id> --to alice
 # 实时视图：对方能看到之后新增的条目
-ctx share thread <thread-id> --to alice --live
+qclip share thread <thread-id> --to alice --live
 # 带有效期
-ctx share item <item-id> --to alice --expires-in 24
+qclip share item <item-id> --to alice --expires-in 24
 
 # 撤销（立刻失效，不依赖任何缓存）
-ctx unshare <grant-id>
+qclip unshare <grant-id>
 
 # 对方视角
-ctx shared
+qclip shared
 ```
 
 ### 共享的语义
@@ -266,8 +266,8 @@ ctx shared
 
 ```bash
 # 新建一个租户（家庭成员），拿到它的令牌
-ctxd tenant create alice
-ctxd token alice-mac --tenant alice
+qclip tenant create alice
+qclip token alice-mac --tenant alice
 ```
 
 租户之间默认完全不可见：即使拿着对方的 item id 直接请求，也只会得到 404。
@@ -284,7 +284,7 @@ ctxd token alice-mac --tenant alice
 - **按账号配置**：管理 → 时间线遗忘，可选 1 / 3 / 7 / 14 / 30 天
 - **只影响之后新增的内容**：改设置不会改写已有条目的到期时间——否则一次配置变更就把整条时间线重写了，那反而破坏了"时间线"的语义
 - **界面可见**：每条内容带倒计时（`3 天后遗忘` / `永久保留`），24 小时内到期的会变红并置顶到「即将遗忘」分区
-- **清理**：`ctxd` 每小时扫一次，过期条目连同密文一起删除（软删 30 天后物理删）
+- **清理**：`qclip` 每小时扫一次，过期条目连同密文一起删除（软删 30 天后物理删）
 - **保留**：`⌘P`（App）/「保留」按钮（Web），永久不过期
 
 ## 成员与邀请
@@ -293,7 +293,7 @@ ctxd token alice-mac --tenant alice
 
 1. 初始化建号时直接写入 `is_owner = true`
 2. 每次启动做一次幂等自愈：库里没有任何 owner 时，把最早创建的账号提升为 owner（修复历史数据）
-3. `ctxd owner HANDLE` 可显式移交/修复管理员
+3. `qclip owner HANDLE` 可显式移交/修复管理员
 
 **没有公开注册入口**，账号只能由 owner 邀请产生：
 
@@ -305,14 +305,14 @@ owner 全程不知道对方密码。链接泄露可在成员列表里「撤销�
 
 ```bash
 # 命令行也能建号（会生成随机密码并打印一次）
-ctxd tenant create carol
-ctxd passwd --tenant carol
+qclip tenant create carol
+qclip passwd --tenant carol
 ```
 
 ```bash
-# 也可以用命令行创建（不带密码时用 ctxd passwd 补）
-ctxd tenant create alice
-ctxd passwd --tenant alice
+# 也可以用命令行创建（不带密码时用 qclip passwd 补）
+qclip tenant create alice
+qclip passwd --tenant alice
 ```
 
 ## 浏览器 / 手机
@@ -329,7 +329,7 @@ https://<你的域名>/
 ## 接上 Claude Code
 
 ```bash
-./bin/ctx mcp-config          # 打印 JSON
+./bin/qclip mcp-config          # 打印 JSON
 claude mcp add-json ctx '{"type":"http","url":"http://127.0.0.1:8787/mcp","headers":{"Authorization":"Bearer <token>"}}'
 ```
 
@@ -376,14 +376,18 @@ agent 会先调 `recent` 拿索引卡，再用 `get` 读正文。这条路径刻
 ## 代码结构
 
 ```
-cmd/ctxd         服务端（serve / token / sweep / version）
-cmd/ctx          客户端（put / recent / get / pull / promote / delete / mcp-config）
-internal/envelope 三层信封加密
-internal/store  唯一接触 Postgres 的层；所有查询强制 tenant_id
-internal/httpapi REST 门面
-internal/mcp     手写 JSON-RPC，兼容 2025-03 至 2026-07 的协议版本
-internal/blob    密文落盘（M2 换 R2 预签名）
-internal/sign    短时下载链接
+cmd/qclip          唯一入口：一个二进制同时是服务端和客户端
+internal/server    服务端子命令（serve / token / owner / passwd / tenant / reindex / sweep）
+internal/cli       客户端子命令（put / recent / get / pull / copy / thread / share / mcp-config）
+internal/envelope  三层信封加密
+internal/store     唯一接触 Postgres 的层；所有查询强制 tenant_id
+internal/httpapi   REST 门面
+internal/mcp       手写 JSON-RPC，兼容 2025-03 至 2026-07 的协议版本
+internal/blob      密文存储（本地目录 / S3，可运行时切换）
+internal/sign      短时下载链接
+internal/tokenize  中英混排分词（BM25 用）
+internal/summarize 抽取式摘要
+internal/version   唯一版本号
 ```
 
 ## 产品文档与原型

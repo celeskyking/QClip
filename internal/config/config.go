@@ -13,7 +13,7 @@ import (
 	"github.com/sky/cloud-clipdaboard/internal/envelope"
 )
 
-// Config 是 ctxd 的全部可调参数。
+// Config 是服务端的全部可调参数。
 type Config struct {
 	Addr        string        // 监听地址，默认 127.0.0.1:8787
 	DatabaseURL string        // Postgres DSN

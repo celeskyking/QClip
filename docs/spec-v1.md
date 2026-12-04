@@ -78,7 +78,7 @@
  手机 iOS/Android            Mac（开发 / 重计算 / 本地缓存）        云 VPS                          R2
  ┌──────────────┐          ┌────────────────────────┐          ┌──────────────────────┐      ┌──────────┐
  │ 分享扩展      │          │ 菜单栏 + 全局快捷键      │          │ edge: Caddy (TLS)     │      │ 密文 blob │
- │ 本地加密队列  │─────────▶│ stdio MCP 代理(可选)     │─────────▶│ ctxd  (API/索引/RLS)  │─────▶│ 预签名直传│
+ │ 本地加密队列  │─────────▶│ stdio MCP 代理(可选)     │─────────▶│ qclip  (API/索引/RLS)  │─────▶│ 预签名直传│
  │ 最近 50 条缓存│  HTTPS   │ 重任务 worker            │  HTTPS   │ ctx-mcp (HTTPS)       │      └──────────┘
  └──────────────┘          └────────────────────────┘          │ ctx-ai (embedding)    │
                                                                 │ postgres + pgvector   │
@@ -88,7 +88,7 @@
 
 - **VPS 是唯一 7×24 节点**：收件、索引、轻量 AI、对外 MCP。
 - **Mac 是可选的重计算节点**：醒着时从队列领长文摘要、OpenViking 摄入这类活。
-- **R2 只存密文**，预签名直传，`ctxd` 不经手大文件。
+- **R2 只存密文**，预签名直传，`qclip` 不经手大文件。
 
 **为什么又回到"单实例多租户"**：上一版为了密码学隔离主张一租户一容器，但跨实例共享要额外做加密信封投递，成本高。现在隔离要求降到"授权隔离"，RLS + 每租户 DEK 就够，而且共享在同库内就是一条 grant 记录。真到要招待陌生人那天，再把租户拆成容器——schema 已经是 tenant 化的，迁移不返工。
 
@@ -122,7 +122,7 @@ stdio 代理 ──HTTPS──▶ ctx-mcp: recent() 返回索引卡
 
 **写回剪贴板（人按快捷键 / 命令行）**
 ```
-ctx copy <id> ──HTTPS──▶ GET /v1/items/{id}/content → 服务端解密
+qclip copy <id> ──HTTPS──▶ GET /v1/items/{id}/content → 服务端解密
               └───────▶ 写入系统剪贴板 → 在任意 App 里 Cmd+V
 ```
 
@@ -246,7 +246,7 @@ jobs(id, tenant_id, type, payload, status, claimed_by, attempts, created_at)
 
 | | 内容 | 验收 |
 |---|---|---|
-| **M0** | `ctxd` 最小实现（单租户、items、密文仓、DEK 信封）+ 只读 MCP + CLI `put/pull` + compose | Mac 上 `compose up`，快捷指令存一条，Claude Code 能 `recent()` 并读全文 |
+| **M0** | `qclip` 最小实现（单租户、items、密文仓、DEK 信封）+ 只读 MCP + CLI `put/pull` + compose | Mac 上 `compose up`，快捷指令存一条，Claude Code 能 `recent()` 并读全文 |
 | **M1** ✅ | 多租户 + 跨租户负例测试 + Web 管理页 + promote + thread | 拿 A 的 token 读 B 的资源，测出 404 |
 | **M2** ✅ | 桌面快捷键 + 共享 grant（快照/实时）+ 线程 + 审计页 | 把一个 thread 共享给家人，撤销后立刻失效 |
 | **M2.5** ✅ | 账号密码登录 + 会话 + CSRF + 限流；成员管理（owner）；按租户 TTL；Web logo | 公网可部署：未登录拿不到任何数据 |

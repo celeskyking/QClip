@@ -1,9 +1,9 @@
-# 生产栈：Caddy（TLS）+ ctxd + Postgres。
+# 生产栈：Caddy（TLS）+ qclip + Postgres。
 #
 # 与本地 docker-compose.yml 的区别：
 #   - 不对外暴露 8787 和 5432，只有 Caddy 的 80/443
 #   - 数据卷独立命名，避免和本地开发数据混在一起
-#   - ctxd 带健康检查，Caddy 等它就绪
+#   - qclip 带健康检查，Caddy 等它就绪
 
 services:
   caddy:
@@ -17,10 +17,10 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
-      ctxd:
+      qclip:
         condition: service_healthy
 
-  ctxd:
+  qclip:
     build:
       context: ..
       dockerfile: Dockerfile
@@ -32,7 +32,7 @@ services:
       CTX_ADDR: 0.0.0.0:8787
       CTX_PUBLIC_URL: https://ctx.example.com
     volumes:
-      - ctxdata:/data
+      - qclipdata:/data
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8787/healthz"]
       interval: 10s
@@ -59,6 +59,6 @@ services:
 
 volumes:
   pgdata:
-  ctxdata:
+  qclipdata:
   caddy_data:
   caddy_config:

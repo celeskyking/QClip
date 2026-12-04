@@ -120,10 +120,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
         ])
 
-        let title = NSTextField(labelWithString: "连接到你的 ctxd 服务")
+        let title = NSTextField(labelWithString: "连接到你的 qclip 服务")
         title.font = .systemFont(ofSize: 13, weight: .semibold)
 
-        let subtitle = NSTextField(labelWithString: "令牌在服务器上执行 ctxd token 生成")
+        let subtitle = NSTextField(labelWithString: "令牌在服务器上执行 qclip token 生成")
         subtitle.font = .systemFont(ofSize: 11)
         subtitle.textColor = .secondaryLabelColor
 
@@ -141,7 +141,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         stack.addArrangedSubview(urlRow)
 
         // 访问令牌
-        style(tokenField, placeholder: "从 ctxd token 复制", mono: true)
+        style(tokenField, placeholder: "从 qclip token 复制", mono: true)
         let tokenRow = row([label("访问令牌", width: Self.labelWidth), tokenField])
         stack.addArrangedSubview(tokenRow)
 

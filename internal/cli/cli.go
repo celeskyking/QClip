@@ -3,7 +3,7 @@
 // 它做两件在服务端做不了的事：
 //  1. 在内容离开本机之前就完成加密（服务端只接收密文 + CEK）；
 //  2. 把 agent 的 materialize 链接落成磁盘上的真实文件。
-package main
+package cli
 
 import (
 	"bytes"
@@ -23,73 +23,74 @@ import (
 
 	"github.com/sky/cloud-clipdaboard/internal/envelope"
 	"github.com/sky/cloud-clipdaboard/internal/id"
+	"github.com/sky/cloud-clipdaboard/internal/version"
 )
 
 const (
 	maxInline = 256 << 10 // 与 ctxd 的默认 CTX_MAX_INLINE_KB 对齐
-	appName   = "ctx"
+	appName   = "qclip"
 )
 
-func main() {
-	if len(os.Args) < 2 {
-		fmt.Print(usage)
-		os.Exit(2)
+// ErrUsage 表示调用方没有给出具体命令，dispatcher 会打印帮助。
+var ErrUsage = errors.New("usage")
+
+// Run 执行客户端子命令。
+func Run(args []string) error {
+	if len(args) == 0 {
+		return ErrUsage
 	}
-	var err error
-	switch os.Args[1] {
+	cmd, rest := args[0], args[1:]
+	switch cmd {
 	case "put":
-		err = cmdPut(os.Args[2:])
+		return cmdPut(rest)
 	case "recent":
-		err = cmdRecent(os.Args[2:])
+		return cmdRecent(rest)
 	case "get":
-		err = cmdGet(os.Args[2:])
+		return cmdGet(rest)
 	case "pull":
-		err = cmdPull(os.Args[2:])
+		return cmdPull(rest)
 	case "copy":
-		err = cmdCopy(os.Args[2:])
+		return cmdCopy(rest)
 	case "promote":
-		err = cmdPromote(os.Args[2:])
+		return cmdPromote(rest)
 	case "delete":
-		err = cmdDelete(os.Args[2:])
+		return cmdDelete(rest)
 	case "thread":
-		err = cmdThread(os.Args[2:])
+		return cmdThread(rest)
 	case "share":
-		err = cmdShare(os.Args[2:])
+		return cmdShare(rest)
 	case "unshare":
-		err = cmdUnshare(os.Args[2:])
+		return cmdUnshare(rest)
 	case "shared":
-		err = cmdShared(os.Args[2:])
+		return cmdShared(rest)
 	case "mcp-config":
-		err = cmdMCPConfig(os.Args[2:])
+		return cmdMCPConfig(rest)
 	case "version":
-		fmt.Println(appName, "0.1.0")
-	case "-h", "--help", "help":
-		fmt.Print(usage)
+		fmt.Println(appName, version.Version)
+		return nil
 	default:
-		fmt.Fprintf(os.Stderr, "%s: unknown command %q\n\n%s", appName, os.Args[1], usage)
-		os.Exit(2)
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, appName+":", err)
-		os.Exit(1)
+		return fmt.Errorf("unknown command %q", cmd)
 	}
 }
 
-const usage = `ctx — QClip client
+// Usage 返回客户端帮助文本。
+func Usage() string { return usage }
+
+const usage = `qclip — QClip client
 
 usage:
-  ctx put [flags] [FILE|-]     encrypt and capture a file or stdin
-  ctx recent [-n N]            list recent captures
-  ctx get ID                   print an item's content
-  ctx pull ID [-o PATH]        download an item's content to a file
-  ctx copy ID [-clear-after N] put an item on the system clipboard
-  ctx promote ID               keep an item forever (skip TTL)
-  ctx delete ID                soft-delete an item
-  ctx thread list|create|add|show  group captures into a research thread
-  ctx share <item|thread> ID --to HANDLE [--live]   share read-only
-  ctx unshare GRANT_ID         revoke a share
-  ctx shared                   list what others shared with me
-  ctx mcp-config               print the MCP client config snippet
+  qclip put [flags] [FILE|-]     encrypt and capture a file or stdin
+  qclip recent [-n N]            list recent captures
+  qclip get ID                   print an item's content
+  qclip pull ID [-o PATH]        download an item's content to a file
+  qclip copy ID [-clear-after N] put an item on the system clipboard
+  qclip promote ID               keep an item forever (skip TTL)
+  qclip delete ID                soft-delete an item
+  qclip thread list|create|add|show  group captures into a research thread
+  qclip share <item|thread> ID --to HANDLE [--live]   share read-only
+  qclip unshare GRANT_ID         revoke a share
+  qclip shared                   list what others shared with me
+  qclip mcp-config               print the MCP client config snippet
 
 environment:
   CTX_URL    server base URL (default http://127.0.0.1:8787)
@@ -118,7 +119,7 @@ func newClient() (*client, error) {
 	}
 	token := os.Getenv("CTX_TOKEN")
 	if token == "" {
-		return nil, errors.New("CTX_TOKEN is not set (run: export CTX_TOKEN=$(ctxd token))")
+		return nil, errors.New("CTX_TOKEN is not set (run: export CTX_TOKEN=$(qclip token))")
 	}
 	return &client{
 		base:  base,
@@ -320,12 +321,13 @@ func cmdRecent(args []string) error {
 		return nil
 	}
 	for _, it := range out.Items {
-		fmt.Printf("%s  %-5s  %-16s  %7d  %s\n",
+		// 完整 id：截断后没法直接喂给 `qclip get`
+		fmt.Printf("%s  %-5s  %7d  %s  %s\n",
 			it.CapturedAt.Local().Format("01-02 15:04"),
 			it.Kind,
-			truncate(displayTitle(it), 16),
 			it.Bytes,
-			shortID(it.ID),
+			truncate(displayTitle(it), 24),
+			it.ID,
 		)
 	}
 	return nil
@@ -333,7 +335,7 @@ func cmdRecent(args []string) error {
 
 func cmdGet(args []string) error {
 	if len(args) < 1 {
-		return errors.New("usage: ctx get ID")
+		return errors.New("usage: qclip get ID")
 	}
 	c, err := newClient()
 	if err != nil {
@@ -359,7 +361,7 @@ func cmdPull(args []string) error {
 		return err
 	}
 	if len(pos) < 1 {
-		return errors.New("usage: ctx pull ID [-o PATH]")
+		return errors.New("usage: qclip pull ID [-o PATH]")
 	}
 	itemID := pos[0]
 
@@ -406,7 +408,7 @@ func cmdCopy(args []string) error {
 		return err
 	}
 	if len(pos) < 1 {
-		return errors.New("usage: ctx copy ID [-clear-after N]")
+		return errors.New("usage: qclip copy ID [-clear-after N]")
 	}
 	itemID := pos[0]
 
@@ -509,7 +511,7 @@ func readAllLimit(resp *http.Response, limit int64) ([]byte, error) {
 
 func cmdPromote(args []string) error {
 	if len(args) < 1 {
-		return errors.New("usage: ctx promote ID")
+		return errors.New("usage: qclip promote ID")
 	}
 	c, err := newClient()
 	if err != nil {
@@ -528,7 +530,7 @@ func cmdPromote(args []string) error {
 
 func cmdDelete(args []string) error {
 	if len(args) < 1 {
-		return errors.New("usage: ctx delete ID")
+		return errors.New("usage: qclip delete ID")
 	}
 	c, err := newClient()
 	if err != nil {
@@ -561,7 +563,7 @@ func cmdMCPConfig(args []string) error {
 	}
 	b, _ := json.MarshalIndent(cfg, "", "  ")
 	fmt.Println(string(b))
-	fmt.Fprintf(os.Stderr, "\n# Claude Code:\n#   claude mcp add-json ctx '%s'\n", strings.ReplaceAll(string(b), "\n", ""))
+	fmt.Fprintf(os.Stderr, "\n# Claude Code:\n#   claude mcp add-json qclip '%s'\n", strings.ReplaceAll(string(b), "\n", ""))
 	return nil
 }
 
