@@ -1,0 +1,12 @@
+# 客户端真实会复制的东西，不适合进构建上下文
+.cache/
+data/
+bin/
+.env
+*.local
+
+# 编辑器 / 系统
+.DS_Store
+.idea/
+.vscode/
+*.swp

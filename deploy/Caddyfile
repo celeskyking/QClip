@@ -1,0 +1,34 @@
+# 生产入口：Caddy 负责 TLS，ctxd 只监听容器内网。
+#
+# 把 ctx.example.com 换成你的域名，确保 A 记录已指向这台机器；
+# Caddy 会自动申请并续期证书（第一次启动需要 80/443 可达）。
+{
+	email you@example.com
+}
+
+ctx.example.com {
+	encode zstd gzip
+
+	# 兜底限流：登录已经做了失败计数，这里再加一层总闸，防止有人刷接口。
+	# 需要 caddy-ratelimit 插件；没装就删掉这段。
+	# rate_limit {
+	# 	zone ctx_all {
+	# 		key {remote_host}
+	# 		events 300
+	# 		window 1m
+	# 	}
+	# }
+
+	reverse_proxy ctxd:8787 {
+		# 让后端知道真实协议，cookie 的 Secure 标志依赖它
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-For {remote_host}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+}

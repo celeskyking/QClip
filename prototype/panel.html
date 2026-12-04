@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QClip — Mac 面板设计稿</title>
+<link rel="icon" href="./logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="./proto.css">
+<style>
+  body { display: grid; place-items: center; min-height: 100vh; padding: 48px 24px; }
+  .stage { display: flex; flex-direction: column; gap: 18px; align-items: center; }
+  .caption { max-width: 620px; color: var(--ink-3); font-size: 12px; line-height: 1.7; }
+  .caption b { color: var(--ink-2); }
+
+  .panel {
+    width: 620px; height: 540px; border-radius: 16px; overflow: hidden;
+    background: var(--surface); border: 1px solid var(--rule-strong); box-shadow: var(--shadow-2);
+    display: flex; flex-direction: column;
+  }
+  .panel-head { display: flex; align-items: center; gap: 10px; padding: 14px 18px 12px; border-bottom: 1px solid var(--rule); }
+  .panel-head .mag { opacity: .4; }
+  .panel-head input { flex: 1; border: 0; outline: 0; background: none; font-size: 14px; }
+  .panel-head .cnt { font: 11px var(--sans); color: var(--ink-3); }
+  .panel-body { flex: 1; overflow: auto; padding: 8px 10px; }
+  .p-row {
+    display: grid; grid-template-columns: 32px 1fr auto; gap: 12px; align-items: center;
+    padding: 9px 10px; border-radius: 10px; cursor: pointer;
+  }
+  .p-row:hover { background: var(--paper); }
+  .p-row.sel { background: var(--accent-soft); }
+  .p-row.sel .hint { opacity: 1; }
+  .tile { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; font-size: 13px; }
+  .p-row .t { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .p-row .s { font-size: 11px; color: var(--ink-3); margin-top: 2px; display: flex; gap: 6px; align-items: center; }
+  .hint { font: 12px var(--mono); color: var(--accent); opacity: 0; }
+  .panel-foot {
+    display: flex; align-items: center; gap: 14px; padding: 10px 16px;
+    border-top: 1px solid var(--rule); font: 10.5px var(--mono); color: var(--ink-3);
+  }
+  .panel-foot .spacer { margin-left: auto; }
+  .dot-ok { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); display: inline-block; margin-right: 6px; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="panel">
+    <div class="panel-head">
+      <svg class="mag" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>
+      </svg>
+      <input placeholder="搜索标题、来源" value="">
+      <span class="cnt">8 条</span>
+    </div>
+    <div class="panel-body" id="body"></div>
+    <div class="panel-foot">
+      <span>↑↓ 选择</span><span>↩ 粘贴</span><span>→ 预览</span><span>⌘P 保留</span><span>⌫ 删除</span>
+      <span class="spacer"></span><span><i class="dot-ok"></i>已连接</span>
+    </div>
+  </div>
+  <p class="caption">
+    <b>Mac 面板（⌥⌘V）</b>：列表按天分组，右侧标签是剩余寿命；选中行显示 <code>↩</code>。<br>
+    这里的判读顺序被刻意设计成：<b>先看颜色（类型）→ 再看标题 → 最后看寿命</b>，所以寿命用文字标签放在最右，不抢标题。
+  </p>
+</div>
+<script>
+const H=3600e3,D=24*H,now=Date.now();
+const items=[
+ {k:"link",c:"#43649e",t:"OpenViking：面向 Agent 的上下文数据库",s:"微信",at:now-12*60e3,left:6.9*D,d:7},
+ {k:"text",c:"#4b3fd1",t:"一句摘抄：工具的价值在于出现的时机",s:"微信",at:now-1.1*H,left:6.8*D,d:7},
+ {k:"file",c:"#b07b1e",t:"竞品调研报告.md",s:"Finder",at:now-2.4*H,left:3.1*D,d:7},
+ {k:"note",c:"#c0503a",t:"调研思路：先看 viking:// 目录结构",s:"Drafts",at:now-23*H,left:2.4*D,d:7},
+ {k:"link",c:"#43649e",t:"一个值得反复看的技术分享",s:"Safari",at:now-30*H,left:0,d:7,eternal:true},
+ {k:"image",c:"#2f7a55",t:"截图 2026-12-03 10.24.png",s:"截图",at:now-34*H,left:19*H,d:7},
+ {k:"text",c:"#4b3fd1",t:"会议纪要片段：先把入口做对",s:"飞书",at:now-52*H,left:9*H,d:7},
+];
+function clk(ms){const d=new Date(ms);return String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0");}
+function lab(it){
+  if(it.eternal) return {t:"永久",cls:"accent"};
+  if(it.left<24*H) return {t:Math.max(1,Math.round(it.left/H))+" 小时后",cls:"decay"};
+  return {t:Math.round(it.left/D)+" 天后",cls:""};
+}
+document.getElementById("body").innerHTML = items.map((it,i)=>{
+  const l=lab(it);
+  return `<div class="p-row${i===0?" sel":""}">
+    <div class="tile" style="background:${it.c}22;color:${it.c}">${it.k[0].toUpperCase()}</div>
+    <div><div class="t">${it.t}</div><div class="s"><span>${it.s}</span><span>·</span><span>${clk(it.at)}</span></div></div>
+    ${i===0?'<span class="hint">↩</span>':`<span class="tag ${l.cls}">${l.t}</span>`}
+  </div>`;
+}).join("");
+</script>
+</body>
+</html>

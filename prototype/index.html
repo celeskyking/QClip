@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>QClip — 产品原型</title>
+<link rel="icon" href="./logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="./proto.css">
+</head>
+<body>
+
+<!-- ============ 登录（未认证时唯一可见的界面） ============ -->
+<section id="login" class="login-wrap">
+  <form class="login-card" id="loginForm" autocomplete="on">
+    <img class="logo" src="./logo.svg" alt="">
+    <h1>QClip</h1>
+    <p>把看到的东西放进一条会自己消失的时间线。<br>登录后开始。</p>
+
+    <div class="field">
+      <label for="handle">账号</label>
+      <input id="handle" name="username" value="default" autocomplete="username" spellcheck="false">
+    </div>
+    <div class="field">
+      <label for="password">密码</label>
+      <input id="password" name="password" type="password" placeholder="至少 8 位" autocomplete="current-password">
+    </div>
+
+    <button class="btn primary block" id="loginBtn" type="submit">登录</button>
+    <div class="login-error" id="loginError"></div>
+  </form>
+</section>
+
+<!-- ============ 邀请接受（/invite/<token>） ============ -->
+<section id="invite" class="login-wrap hidden">
+  <form class="login-card" id="inviteForm">
+    <img class="logo" src="./logo.svg" alt="">
+    <h1><span id="inviterName">alice</span> 邀请你加入</h1>
+    <p>设置你自己的账号和密码。邀请链接只能用一次，<br>密码不会告诉邀请人。</p>
+    <div class="field"><label>账号</label><input id="inviteHandle" value="carol"></div>
+    <div class="field"><label>密码</label><input id="invitePassword" type="password" value="member-password-123"></div>
+    <button class="btn primary block" type="submit">接受邀请并登录</button>
+    <div class="login-error"></div>
+  </form>
+</section>
+
+<!-- ============ 应用 ============ -->
+<div id="app" class="hidden">
+  <header class="topbar">
+    <div class="brand">
+      <img src="./logo.svg" alt="">
+      <span>QClip</span>
+    </div>
+    <div class="searchbox">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" opacity=".45">
+        <circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>
+      </svg>
+      <input id="search" placeholder="搜索标题、来源、内容">
+      <kbd>⌘K</kbd>
+    </div>
+    <div class="account">
+      <span id="whoami">default</span>
+      <div class="avatar" id="avatar">D</div>
+      <button class="btn ghost" id="logoutBtn">退出</button>
+    </div>
+  </header>
+
+  <div class="shell">
+    <nav class="rail" id="rail">
+      <button data-view="timeline" class="on">时间线</button>
+      <button data-view="shared">共享给我</button>
+      <button data-view="admin">管理</button>
+      <button data-view="audit">审计</button>
+      <div class="rail-foot" id="railFoot">
+        <span class="pulse"></span><span id="railExpiring">即将遗忘 2 条</span>
+      </div>
+    </nav>
+
+    <main class="main" id="main"></main>
+    <aside class="inspector" id="inspector"></aside>
+  </div>
+</div>
+
+<!-- ============ 弹层 ============ -->
+<div class="overlay hidden" id="overlay">
+  <div class="dialog" id="dialog"></div>
+</div>
+
+<div class="toast" id="toast"><span id="toastText"></span><button id="toastAction" class="hidden">撤销</button></div>
+
+<script src="./proto.js"></script>
+</body>
+</html>

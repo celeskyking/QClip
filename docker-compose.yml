@@ -1,0 +1,42 @@
+# 本地开发用的最小栈：Postgres + ctxd。
+#
+# 注意：5432 被占用的机器很多，所以宿主机映射到 5433。
+# 生产环境请把 db 换成托管 Postgres，ctxd 前面加 Caddy 做 TLS。
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ctx
+      POSTGRES_PASSWORD: ctx-dev-only
+      POSTGRES_DB: ctx
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ctx -d ctx"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  ctxd:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      # 容器内走 service name，覆盖 .env 里给本机 CLI 用的地址。
+      CTX_DATABASE_URL: postgres://ctx:ctx-dev-only@db:5432/ctx?sslmode=disable
+      CTX_ADDR: 0.0.0.0:8787
+    ports:
+      - "8787:8787"
+    volumes:
+      - ctxdata:/data
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  ctxdata:
