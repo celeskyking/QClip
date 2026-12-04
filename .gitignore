@@ -16,6 +16,8 @@ backups/
 .env.*.local
 *.pem
 *.key
+# 本地存放 GitHub token 的文件（给 agent 操作 issue 用，绝不提交）
+.github-token
 
 # ============ 可再生成的资源 ============
 # 由 assets/icon.py 生成，改设计时重建即可
