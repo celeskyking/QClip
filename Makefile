@@ -10,10 +10,11 @@ CTX_KEK ?= $(shell test -f .env && grep -E '^CTX_KEK=' .env | cut -d= -f2-)
 # 测试用独立库，绝不复用主库——曾经有一次清理测试数据把真实账号一起删了。
 CTX_TEST_DSN ?= postgres://ctx:ctx-dev-only@127.0.0.1:5433/ctx_test?sslmode=disable
 
-.PHONY: help build app install test vet fmt run db up down logs token mcp-config clean
+.PHONY: help build app install test vet fmt run db db-backup up down logs token mcp-config clean
 
 help:
 	@echo "make db         start postgres only"
+	@echo "make db-backup  dump the local database into backups/"
 	@echo "make run        run qclip serve against local postgres"
 	@echo "make build      build bin/qclip"
 	@echo "make app        build the macOS menu bar app (dist/QClip.app)"
@@ -44,6 +45,13 @@ install: app
 
 db:
 	docker compose up -d db
+
+# 本地库备份：任何"清理数据"的动作之前先跑一次。
+# 命名卷 ctx-pgdata 让容器重建不丢库，但误删容器仍会丢，所以备份是最后一道。
+db-backup:
+	@mkdir -p backups
+	@docker compose exec -T db pg_dump -U ctx ctx | gzip > "backups/ctx-$$(date +%Y%m%d-%H%M).sql.gz"
+	@echo "saved to backups/ctx-$$(date +%Y%m%d-%H%M).sql.gz"
 
 run:
 	CTX_ADDR=$(CTX_ADDR) \
