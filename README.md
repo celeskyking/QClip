@@ -6,7 +6,7 @@
 
 手机上刷到的东西先落进这里，之后任何 agent（Claude Code、Codex、手机上的 agent）都能通过 MCP 按 id 读走，不用再复制粘贴。超过 7 天没被保留的内容自动消失，显式 promote 的才会长期留下并进入后续的索引与摘要。
 
-状态：M0–M2.5 已实现（捕获 / 时间线与遗忘 / BM25 检索 / 共享 / 邀请制登录 / 管理台 / 对象存储配置）；数据库支持 Postgres 与 SQLite。当前版本 **0.3.0-rc.1**（0.3.0 候选版），变更见 [CHANGELOG.md](CHANGELOG.md)。
+状态：M0–M2.5 已实现（捕获 / 时间线与遗忘 / BM25 检索 / 共享 / 邀请制登录 / 管理台 / 对象存储配置）；数据库支持 Postgres 与 SQLite。当前版本 **0.3.0-rc.2**（0.3.0 候选版），变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 [![CI](https://github.com/celeskyking/QClip/actions/workflows/ci.yml/badge.svg)](https://github.com/celeskyking/QClip/actions/workflows/ci.yml)
 设计文档：[docs/prd.md](docs/prd.md)、[docs/spec-v1.md](docs/spec-v1.md)、[原型](prototype/index.html)。
@@ -202,7 +202,7 @@ open "dist/QClip.app"
 
 用法三步：**⌥⌘V 唤起 → ↑↓ 选 → ↩ 直接粘进前台 App**。
 
-预览里图片可以双指 / 按钮缩放、双击切换 1:1；视频和语音直接播放；PDF 等
+预览里图片可以双指 / 按钮缩放、双击切换 1:1；视频和语音点播放键开始；PDF 等
 文件类型显示文件卡片，不再把二进制解码成乱码。
 
 ### 键盘
@@ -348,8 +348,8 @@ qclip token alice-mac --tenant alice
 
 - **Web**：顶部三个标签——全部 / 共享给我 / 审计；每条内容可「分享」。
 - **预览**：检查器里的图片点开就是全屏大图（滚轮 / 双指 / 按钮缩放、拖动平移、
-  双击复位）；视频、音频和文本也能在同一个大窗里播放或阅读，窄屏选中条目时
-  检查器会以右侧抽屉打开。
+  双击复位）；视频、音频和文本也能在同一个大窗里播放或阅读（均不自动播放）；
+  窄屏选中条目时检查器会以右侧抽屉打开。
 - **审计**：`GET /v1/audit` 回答"谁读过我的东西、我的 agent 访问了什么"。
 
 ## 时间线与遗忘
@@ -537,7 +537,7 @@ make prod-up                         # 或 docker compose -f deploy/docker-compo
 
 ```bash
 make check
-make release-github ARGS='--notes-file docs/releases/0.3.0-rc.1.md'
+make release-github ARGS='--notes-file docs/releases/0.3.0-rc.2.md'
 ```
 
 一次发布包含：

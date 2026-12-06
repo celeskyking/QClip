@@ -33,8 +33,8 @@ final class VideoPreviewView: NSView {
         playerView.autoresizingMask = [.width, .height]
         addSubview(playerView)
 
-        // 打开预览是明确的用户动作，直接播放；播放器自带暂停和进度条。
-        player.play()
+        // 停在第一帧，等用户自己按播放：预览不等于要立刻出声。
+        player.seek(to: .zero)
     }
 
     required init?(coder: NSCoder) { fatalError("not supported") }

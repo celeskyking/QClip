@@ -1661,20 +1661,14 @@
       video.preload = "metadata";
       video.src = contentURL(item);
       stage.appendChild(video);
-      const played = video.play();
-      if (played && played.catch) played.catch(() => { /* 自动播放被拦截，交给用户点播放 */ });
+      // 不自动播放：打开预览只是放大，是否出声由用户决定。
     } else if (type === "audio") {
       stage.innerHTML = `<div class="viewer-audio">
         <div class="viewer-audio-ico">${lucideIcon("music", "icon-24")}</div>
         <div class="viewer-audio-title">${esc(item.title || item.id)}</div>
         <div class="viewer-audio-meta">${esc(item.mime || "音频")} · ${size(item.bytes)}</div>
-        <audio controls autoplay preload="metadata" src="${contentURL(item)}"></audio>
+        <audio controls preload="metadata" src="${contentURL(item)}"></audio>
       </div>`;
-      const audio = stage.querySelector("audio");
-      if (audio) {
-        const played = audio.play();
-        if (played && played.catch) played.catch(() => { /* 交给用户点播放 */ });
-      }
     } else if (type === "text") {
       stage.innerHTML = `<pre class="viewer-text">载入中…</pre>`;
       fetch(contentURL(item), { credentials: "same-origin" })

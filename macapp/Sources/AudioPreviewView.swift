@@ -28,9 +28,8 @@ final class AudioPreviewView: NSView, AVAudioPlayerDelegate {
         player.delegate = self
         player.prepareToPlay()
         build(item: item)
-        player.play()
+        // 只准备好，不自动播放；用户点播放键才开始。
         updatePlayButton()
-        startTimer()
     }
 
     required init?(coder: NSCoder) { fatalError("not supported") }
