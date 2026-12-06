@@ -8,6 +8,10 @@
 
 状态：M0–M2.5 已实现（捕获 / 时间线与遗忘 / BM25 检索 / 共享 / 邀请制登录 / 管理台 / 对象存储配置）；数据库支持 Postgres 与 SQLite。当前版本 **0.3.0-rc.2**（0.3.0 候选版），变更见 [CHANGELOG.md](CHANGELOG.md)。
 
+0.3.0 候选版的重点：MCP 内嵌进 macOS App（本机缓存 + App 代回源、Agent 无需 token）、
+Q 版界面与 Web 三套主题、图片/视频/音频预览、行内删除与撤销。详见
+[rc.2 发布说明](docs/releases/0.3.0-rc.2.md)。
+
 [![CI](https://github.com/celeskyking/QClip/actions/workflows/ci.yml/badge.svg)](https://github.com/celeskyking/QClip/actions/workflows/ci.yml)
 设计文档：[docs/prd.md](docs/prd.md)、[docs/spec-v1.md](docs/spec-v1.md)、[原型](prototype/index.html)。
 
@@ -144,13 +148,14 @@ Web 端**不再粘贴令牌**，改用账号密码登录：
 - 写操作额外要求 `X-Ctx-Csrf: 1` 头（跨站脚本无法在不触发 CORS 预检的情况下添加）
 - 登录失败 5 次后按指数退避封锁（30 秒起，最长 15 分钟）
 
-CLI / Mac App / MCP 仍然用 bearer token，两套凭据并存：
+CLI / Mac App / 直连 MCP 用 bearer token；App 本地 MCP 不校验 token，只绑 loopback。凭据模型：
 
 | 调用方 | 凭据 |
 |---|---|
 | 浏览器 | 会话 cookie（HttpOnly，JS 读不到） |
 | CLI / App | 读写设备令牌 |
-| Agent / MCP | **只读**设备令牌（`read:self`，不能写入或再签发令牌） |
+| Agent（CLI 桥 / 直连 HTTP） | **只读**设备令牌（`read:self`，不能写入或再签发令牌） |
+| Agent（App 本地 MCP） | **不需要 token**：只监听 `127.0.0.1` / `::1`，信任边界与系统剪贴板一致 |
 
 **公网部署必须走 HTTPS**。cookie 的 `Secure` 标志会依据 TLS 自动加上；
 CSP 是 `default-src 'none'`，只允许同源脚本与样式（页面里没有内联代码）。
@@ -186,7 +191,7 @@ echo "https://github.com/volcengine/OpenViking" | ./bin/qclip put -kind link
 - **存进去**：`qclip put` / iOS 快捷指令 / 桌面监听 → 落到 inbox，7 天后自动消失。
 - **读出来**：`qclip copy` 写回系统剪贴板；MCP 让 agent 按 id 读走。
 
-`qclip copy` 对文本是精确的（写进去多少字节，`pbpaste` 就还回多少字节）。**文件与图片目前退化成"复制路径"**：macOS 上把文件真正放进剪贴板需要 NSPasteboard 写 NSURL，命令行没有可靠实现，`osascript` 的写法实测会静默产生空剪贴板。这块要等 M1.5 的托盘 App，`Cmd+V` 直接粘出附件只有原生代码做得到。
+`qclip copy` 对文本是精确的（写进去多少字节，`pbpaste` 就还回多少字节）。**CLI 对文件/图片仍退化成“复制路径”**：macOS 上把文件真正放进剪贴板需要 NSPasteboard 写 NSURL，命令行没有可靠实现。用 QClip.app 可以真正粘出附件；CLI 只写路径。
 
 ## Mac 菜单栏 App（⌥⌘V）
 
@@ -202,8 +207,9 @@ open "dist/QClip.app"
 
 用法三步：**⌥⌘V 唤起 → ↑↓ 选 → ↩ 直接粘进前台 App**。
 
-预览里图片可以双指 / 按钮缩放、双击切换 1:1；视频和语音点播放键开始；PDF 等
-文件类型显示文件卡片，不再把二进制解码成乱码。
+面板是 Q 版糖果贴纸视觉，带 Q 宝空状态和轻量动效。预览里图片可以双指 / 按钮缩放、
+双击切换 1:1；视频和语音点播放键开始；PDF 等文件类型显示文件卡片，不再把二进制
+解码成乱码。列表行尾有删除按钮，删除后 6 秒内可撤销；退格只作用于搜索框。
 
 ### 键盘
 
@@ -230,16 +236,18 @@ open "dist/QClip.app"
 - **空** → "还没有内容" + 怎么把东西收进来的说明
 - **连不上** → 显示服务端返回的错误原文 + 重试按钮
 
-列表按 **今天 / 昨天 / 本周 / 更早** 分组，每行左侧色块区分类型（链接蓝、文件黄、图片绿、笔记珊瑚）。
+列表按 **今天 / 昨天 / 本周 / 更早** 分组，每行左侧用 Lucide 线性图标区分类型（链接、文本、图片、文件等）。
 选中的行右侧出现 `↩`，未选中显示时间。
 
 ### 其他
 
 - 文件/图片能真正粘出附件（NSPasteboard 写 NSURL，命令行做不到）
 - 设置窗口支持**测试连接**，能直接看到 200 / 401 / 连不上
+- **本地 MCP**：设置里显示 `127.0.0.1:8788`、缓存条数和上次同步时间；可以清空缓存、
+  关闭「允许 MCP 回源」
 - 支持开机自动启动（`SMAppService`）
 - **热键可改**：设置里点一下录制新的组合键，立刻生效
-- **自动捕获剪贴板**：默认关；开启后本地拦截验证码、卡号、私钥、密码管理器内容
+- **自动捕获剪贴板**：默认开；验证码、卡号、私钥、密码管理器内容会在本地被拦截，不上传
 - 菜单栏：显示面板 / 把剪贴板存入 inbox / 设置 / 辅助功能权限 / 检查更新 / 退出
 - **自动更新**：配置了更新源时，菜单里出现「检查更新」；清单用 Ed25519 验签，
   安装包放 GitHub Release、S3 或任意静态目录都行，详见 **[docs/update.md](docs/update.md)**
@@ -392,13 +400,14 @@ qclip passwd --tenant alice
 
 ## 浏览器 / 手机
 
-服务端自带一个单页管理界面，和 App 同一套视觉：
+服务端自带一个单页管理界面，和 App 同一套 Q 版视觉，可在 Q 版 / 简约 / 暗黑三套主题间切换：
 
 ```
 https://<你的域名>/
 ```
 
-填地址和令牌即可用（只存在浏览器 localStorage）。功能：搜索、复制、保留、删除 + 撤销。
+填地址和令牌即可用（只存在浏览器 localStorage）。功能：搜索、复制、保留、删除 + 撤销；
+图片可全屏缩放/拖动，视频与音频可直接播放（不自动开始）；窄屏检查器改为右侧抽屉。
 手机上用 Safari 打开后可「添加到主屏幕」，当成轻量客户端；自动化轮询 15 秒刷新一次。
 
 ## 接入 Agent（MCP）
@@ -475,7 +484,8 @@ agent 会先调 `recent` 拿索引卡，再用 `get` 读正文。这条路径刻
 ## 安全模型（别猜，这里说清楚）
 
 - **传输**：对外只走 HTTPS（生产用 Caddy 反代），令牌只在 `Authorization` header，不进 query。
-- **认证**：Web 用 HttpOnly 会话 cookie + CSRF 头；CLI/agent 用 bearer token；两者都可即时撤销。
+- **认证**：Web 用 HttpOnly 会话 cookie + CSRF 头；CLI / 直连 MCP 用 bearer token；
+  App 本地 MCP 只绑 loopback、不校验 token。两者都可以即时撤销。
 - **会话存储**：库里存的是会话令牌的 SHA-256，拖库也换不到能用的 cookie。
 - **静态**：KEK → 每租户 DEK → 每条 CEK，内容 AES-256-GCM。拖库拿到 `items` 表也读不出正文。
 - **不是 E2EE**：服务端持有 KEK，能解密——这是为了让服务端做索引与摘要，是明确接受的取舍。
@@ -549,7 +559,8 @@ make release-github ARGS='--notes-file docs/releases/0.3.0-rc.2.md'
   （只有稳定版才额外打 `:latest`，RC 不会覆盖 latest）
 
 发布说明放 `docs/releases/<version>.md`，历史变更记在 [CHANGELOG.md](CHANGELOG.md)；
-发版流程、密钥、公证细节见 [docs/update.md](docs/update.md)。
+发版流程、密钥、公证细节见 [docs/update.md](docs/update.md)。RC 以 GitHub prerelease 发布，
+不更新 `latest`，镜像也只打版本 tag；稳定版才更新 `latest.json` 与 `:latest`。
 
 ## 已知边界
 
