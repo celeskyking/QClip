@@ -155,7 +155,7 @@ workflow 会先跑一遍 Go 测试（`verify` job），然后：
 `APPLE_CERT_P12` 时，CI 发布的是 ad-hoc 包，只适合自用/内测。
 
 > runner 是 arm64，只产出 arm64 包。Intel 包需要在 Intel 机器上用 `--merge` 合并，
-> 或者给 workflow 加一个 `macos-13` job（两者共用私钥、版本号和 build 号）。
+> 或者给 workflow 加一个 `macos-15-intel` job（两者共用私钥、版本号和 build 号）。
 
 ### 双架构
 

@@ -14,8 +14,8 @@ name: release
 #   APPLE_TEAM_ID        Team ID
 #   APPLE_APP_PASSWORD   Apple ID 的 app-specific password
 #
-# 注意：macos-14 runner 是 arm64，只产出 arm64 包。需要 Intel 包时在 Intel 机器上
-# 跑 scripts/release.sh --merge 合并，或再加一个 macos-13 job（见 docs/update.md）。
+# 注意：macos-15 runner 是 arm64，只产出 arm64 包。需要 Intel 包时在 Intel 机器上
+# 跑 scripts/release.sh --merge 合并，或再加一个 macos-15-intel job（见 docs/update.md）。
 
 on:
   push:
@@ -118,7 +118,7 @@ jobs:
 
   macos:
     needs: [verify, image]
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
       APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
