@@ -15,6 +15,18 @@ Q 版界面与 Web 三套主题、图片/视频/音频预览、行内删除与�
 [![CI](https://github.com/celeskyking/QClip/actions/workflows/ci.yml/badge.svg)](https://github.com/celeskyking/QClip/actions/workflows/ci.yml)
 设计文档：[docs/prd.md](docs/prd.md)、[docs/spec-v1.md](docs/spec-v1.md)、[原型](prototype/index.html)。
 
+## 界面
+
+| 时间线（Q 版） | Mac 菜单栏面板 |
+|:---:|:---:|
+| <img src="docs/shots/readme-timeline.jpg" width="720" alt="QClip 时间线：Q 版糖果贴纸视觉，按今天/昨天分组，支持搜索、预览和行内删除"> | <img src="docs/shots/readme-mac-panel.webp" width="360" alt="QClip Mac 菜单栏面板：⌥⌘V 唤起，键盘选择、粘贴、预览"> |
+
+| 简约主题 | 暗黑主题 |
+|:---:|:---:|
+| <img src="docs/shots/readme-theme-minimal.jpg" width="480" alt="QClip 简约主题"> | <img src="docs/shots/readme-theme-dark.jpg" width="480" alt="QClip 暗黑主题"> |
+
+截图来自实际 Web UI；图片预览、视频/音频播放、删除撤销和本地 MCP 设置在对应章节说明。
+
 ## 它解决什么
 
 ```
