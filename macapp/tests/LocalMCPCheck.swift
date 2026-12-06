@@ -188,11 +188,16 @@ struct LocalMCPCheck {
         try check(toolPayload(seen)["ok"] as? Bool == true, "mark_seen ok")
         try check(cache.item(id: first.id)?.seen == true, "seen persisted")
 
-        // healthz
+        // healthz（IPv4）
         let health = try fetch(URL(string: "http://127.0.0.1:18790/healthz")!)
         let healthObject = try JSONSerialization.jsonObject(with: health) as? [String: Any]
         try check(healthObject?["ok"] as? Bool == true, "healthz")
         try check(healthObject?["items"] as? Int == 4, "healthz item count \(healthObject?["items"] ?? "nil")")
+
+        // healthz（IPv6 loopback）
+        let health6 = try fetch(URL(string: "http://[::1]:18790/healthz")!)
+        let health6Object = try JSONSerialization.jsonObject(with: health6) as? [String: Any]
+        try check(health6Object?["ok"] as? Bool == true, "IPv6 healthz")
 
         // 重新加载：加密索引 + 正文能跨进程/实例读回
         cache.load()

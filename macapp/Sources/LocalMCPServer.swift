@@ -40,10 +40,12 @@ final class LocalMCPServer {
     private static let maxBody = 4 << 20
     private static let maxHeader = 64 << 10
     private static let materializeTTL: TimeInterval = 300
+    /// keep-alive 连接空闲超过这个时间就主动关闭；测试/调试可用环境变量缩短。
+    private static let defaultIdleTimeout: TimeInterval = 120
 
     private let port: UInt16
     private let queue = DispatchQueue(label: "ai.ctx.inbox.mcp", qos: .userInitiated)
-    private var listener: NWListener?
+    private var listeners: [NWListener] = []
     private var running = false
     private var materialized: [String: (id: String, expires: Date)] = [:]
     /// 超过缓存的单条上限时，短期留在内存里供 materialize 下载。
@@ -51,6 +53,15 @@ final class LocalMCPServer {
     private let tokenLock = NSLock()
     private let connectionsLock = NSLock()
     private var connections: [ObjectIdentifier: NWConnection] = [:]
+    private var idleTimers: [ObjectIdentifier: DispatchWorkItem] = [:]
+    private var idleTokens: [ObjectIdentifier: UUID] = [:]
+    private var idleTimeout: TimeInterval {
+        if let raw = ProcessInfo.processInfo.environment["QCLIP_MCP_IDLE_TIMEOUT"],
+           let value = TimeInterval(raw) {
+            return value
+        }
+        return Self.defaultIdleTimeout
+    }
     private let remoteLock = NSLock()
     private var remoteCooldownUntil: Date?
     private let recentLock = NSLock()
@@ -67,17 +78,39 @@ final class LocalMCPServer {
     // MARK: - 生命周期
 
     func start() throws {
-        guard listener == nil else { return }
-        guard let nwPort = NWEndpoint.Port(rawValue: port),
-              let loopback = IPv4Address("127.0.0.1") else {
+        guard listeners.isEmpty else { return }
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
             throw NWError.posix(.EINVAL)
         }
 
+        var started: [NWListener] = []
+        let v4 = try makeListener(host: .ipv4(IPv4Address("127.0.0.1")!), port: nwPort,
+                                  label: "127.0.0.1", primary: true)
+        started.append(v4)
+        if let v6Address = IPv6Address("::1"),
+           let v6 = try? makeListener(host: .ipv6(v6Address), port: nwPort,
+                                      label: "[::1]", primary: false) {
+            started.append(v6)
+        } else {
+            FileLog.write("mcp: IPv6 loopback listener unavailable; continuing with 127.0.0.1")
+        }
+        listeners = started
+        for listener in started {
+            listener.start(queue: queue)
+        }
+    }
+
+    private func makeListener(
+        host: NWEndpoint.Host,
+        port: NWEndpoint.Port,
+        label: String,
+        primary: Bool
+    ) throws -> NWListener {
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
         parameters.includePeerToPeer = false
         parameters.requiredInterfaceType = .loopback
-        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(loopback), port: nwPort)
+        parameters.requiredLocalEndpoint = .hostPort(host: host, port: port)
 
         let listener = try NWListener(using: parameters)
         listener.newConnectionHandler = { [weak self] connection in
@@ -87,31 +120,37 @@ final class LocalMCPServer {
             guard let self else { return }
             switch state {
             case .ready:
-                self.running = true
-                FileLog.write("mcp: listening on 127.0.0.1:\(self.port)")
-                self.onState?(.ready)
+                if primary {
+                    self.running = true
+                    self.onState?(.ready)
+                }
+                FileLog.write("mcp: listening on \(label):\(self.port)")
             case .failed(let error):
-                self.running = false
-                self.listener = nil
-                FileLog.write("mcp: listener failed \(error.localizedDescription)")
-                self.onState?(.failed(error.localizedDescription))
+                FileLog.write("mcp: \(label) listener failed \(error.localizedDescription)")
+                if primary {
+                    self.running = false
+                    self.onState?(.failed(error.localizedDescription))
+                }
             case .cancelled:
-                self.running = false
-                self.onState?(.stopped)
+                if primary {
+                    self.running = false
+                    self.onState?(.stopped)
+                }
             default:
                 break
             }
         }
-        self.listener = listener
-        listener.start(queue: queue)
+        return listener
     }
 
     func stop() {
         queue.async { [weak self] in
             guard let self else { return }
-            self.listener?.stateUpdateHandler = nil
-            self.listener?.cancel()
-            self.listener = nil
+            for listener in self.listeners {
+                listener.stateUpdateHandler = nil
+                listener.cancel()
+            }
+            self.listeners.removeAll()
             self.running = false
             self.tokenLock.lock()
             self.materialized.removeAll()
@@ -128,6 +167,7 @@ final class LocalMCPServer {
         connectionsLock.lock()
         connections[ObjectIdentifier(connection)] = connection
         connectionsLock.unlock()
+        touchConnection(connection)
         connection.start(queue: queue)
         receive(connection, buffer: Data())
     }
@@ -136,7 +176,10 @@ final class LocalMCPServer {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 64 << 10) { [weak self] data, _, isComplete, error in
             guard let self else { connection.cancel(); return }
             var buffer = buffer
-            if let data, !data.isEmpty { buffer.append(data) }
+            if let data, !data.isEmpty {
+                buffer.append(data)
+                self.touchConnection(connection)
+            }
 
             if buffer.count > Self.maxBody + Self.maxHeader {
                 self.send(connection, .init(status: 413, body: Data("request too large".utf8)),
@@ -802,9 +845,44 @@ final class LocalMCPServer {
              keepAlive: keepAlive)
     }
 
-    private func close(_ connection: NWConnection) {
+    private func touchConnection(_ connection: NWConnection) {
+        let timeout = idleTimeout
+        guard timeout > 0 else { return }
+        let id = ObjectIdentifier(connection)
         connectionsLock.lock()
-        connections.removeValue(forKey: ObjectIdentifier(connection))
+        guard connections[id] != nil else {
+            connectionsLock.unlock()
+            return
+        }
+        idleTimers[id]?.cancel()
+        let token = UUID()
+        idleTokens[id] = token
+        let work = DispatchWorkItem { [weak self] in
+            self?.expireIdleConnection(connection, token: token)
+        }
+        idleTimers[id] = work
+        connectionsLock.unlock()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: work)
+    }
+
+    private func expireIdleConnection(_ connection: NWConnection, token: UUID) {
+        let id = ObjectIdentifier(connection)
+        connectionsLock.lock()
+        guard idleTokens[id] == token else {
+            connectionsLock.unlock()
+            return
+        }
+        connectionsLock.unlock()
+        FileLog.write("mcp: closing idle loopback connection")
+        close(connection)
+    }
+
+    private func close(_ connection: NWConnection) {
+        let id = ObjectIdentifier(connection)
+        connectionsLock.lock()
+        connections.removeValue(forKey: id)
+        idleTimers.removeValue(forKey: id)?.cancel()
+        idleTokens.removeValue(forKey: id)
         connectionsLock.unlock()
         connection.cancel()
     }
@@ -812,8 +890,12 @@ final class LocalMCPServer {
     private func closeAllConnections() {
         connectionsLock.lock()
         let all = Array(connections.values)
+        let timers = Array(idleTimers.values)
         connections.removeAll()
+        idleTimers.removeAll()
+        idleTokens.removeAll()
         connectionsLock.unlock()
+        for timer in timers { timer.cancel() }
         for connection in all { connection.cancel() }
     }
 
@@ -850,6 +932,7 @@ final class LocalMCPServer {
                 self.close(connection)
                 return
             }
+            self.touchConnection(connection)
             if keepAlive {
                 // 一次只处理一个请求；客户端等响应后再发下一个。若它提前
                 // pipeline 了数据，parse 会因 buffer 里有多余字节而强制 close。

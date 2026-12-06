@@ -119,7 +119,7 @@ curl -sS http://127.0.0.1:8788/healthz
 ```
 
 - QClip.app 必须正在运行；App 退出后 MCP 服务停止
-- 只绑 `127.0.0.1:8788`，不会暴露到局域网/公网
+- 只绑 loopback：`127.0.0.1` 和 `::1`，不会暴露到局域网/公网
 - 本地 MCP **不校验 token**：只绑 `127.0.0.1`，信任边界与系统剪贴板本身一致；
   Agent 配置保持零 token（回源用的服务端凭据在 App 的 Keychain 里，Agent 看不到）
 - 同机其他进程也能访问这个 loopback 服务，请不要把 8788 暴露到局域网/公网
@@ -130,6 +130,7 @@ curl -sS http://127.0.0.1:8788/healthz
 - 设置里可关闭「允许 MCP 回源」：关闭后只读本机缓存
 - 本地 `get` / `mark_seen` 会在线时尽力回写服务端 `seen_count` 与审计（`mcp_read` /
   `mcp_mark_seen`）；离线时只记本地
+- keep-alive 连接空闲 120 秒后自动关闭；App 停止 MCP 时会关闭全部连接
 - 端口被占用时，App 会重试并显示异常；看 `~/Library/Logs` 或 `/tmp/ctx-app.log` 里的 `mcp:` 日志
 - 不需要 `qclip` 在 PATH 上；App 内置的二进制在 `QClip.app/Contents/MacOS/qclip`（给
   CLI 用法保留，App 的 MCP 不再依赖它）

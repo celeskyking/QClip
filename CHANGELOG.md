@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 本地 MCP 同时监听 `127.0.0.1` 和 `::1`；keep-alive 连接空闲 120 秒后自动关闭。
+  调试可用 `QCLIP_MCP_IDLE_TIMEOUT` 缩短/关闭（0 表示不超时）。
+
 ## [0.3.0-rc.1] - 2026-12-06
 
 ### Added
