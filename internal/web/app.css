@@ -372,3 +372,103 @@ select.picker {
   .eye-btn:hover { opacity: 1; background: var(--paper-deep); }
   .eye-btn.on { opacity: 1; color: var(--accent); }
   .eye-btn svg { width: 15px; height: 15px; }
+
+/* ---- 接入 Agent ---- */
+.agent-lede { margin: 0 0 var(--sp-4); max-width: 720px; color: var(--ink-3); font-size: 12.5px; line-height: 1.7; }
+.agent-lede b { color: var(--ink-2); }
+.agent-os { display: flex; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-4); }
+.agent-os .lbl { font-size: 11.5px; color: var(--ink-3); }
+.agent-os .seg { width: 300px; margin: 0; }
+.agent-os .seg button { padding: 6px 8px; }
+.agent-note {
+  margin-bottom: var(--sp-4); padding: var(--sp-3) var(--sp-4);
+  background: var(--surface); border: 1px solid var(--rule); border-radius: var(--r-card);
+  color: var(--ink-2); font-size: 12px; line-height: 1.7;
+}
+.agent-note .dim { color: var(--ink-3); margin-top: 3px; }
+.agent-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: var(--sp-3); }
+.agent-card {
+  display: flex; flex-direction: column; gap: var(--sp-2);
+  padding: var(--sp-4); background: var(--surface);
+  border: 1px solid var(--rule); border-radius: var(--r-card);
+}
+.agent-card.custom { border-style: dashed; }
+.agent-card .agent-mark {
+  width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center;
+  background: var(--accent-soft); color: var(--accent); font: 650 11.5px var(--mono);
+}
+.agent-card .t { font-size: 14px; font-weight: 650; letter-spacing: -.1px; }
+.agent-card .s { min-height: 38px; color: var(--ink-3); font-size: 12px; line-height: 1.6; }
+.agent-path {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 6px 8px; border: 1px solid var(--rule); border-radius: 8px;
+  background: var(--paper); color: var(--ink-2); font: 11px var(--mono);
+}
+.agent-path.dim { color: var(--ink-3); font-family: var(--sans); }
+.chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.agent-actions { display: flex; gap: 8px; margin-top: auto; padding-top: var(--sp-2); }
+.agent-actions .btn { flex: 1; padding: 8px 10px; font-size: 12.5px; }
+
+.dialog.wide { max-width: 680px; }
+.agent-steps { display: flex; flex-direction: column; gap: var(--sp-3); max-height: 46vh; overflow: auto; padding-right: 4px; }
+.agent-step .t { font-size: 12.5px; font-weight: 600; }
+.agent-step .s { margin: 2px 0 6px; color: var(--ink-3); font-size: 11.5px; }
+.codeblock { position: relative; }
+.codeblock pre, .codearea {
+  margin: 0; padding: 10px 12px 10px 12px;
+  background: var(--paper); border: 1px solid var(--rule); border-radius: 10px;
+  color: var(--ink-2); font: 11.5px/1.6 var(--mono);
+  white-space: pre-wrap; word-break: break-all; max-height: 200px; overflow: auto;
+}
+.codeblock .copy {
+  position: absolute; right: 6px; top: 6px;
+  padding: 3px 8px; border: 1px solid var(--rule); border-radius: 6px;
+  background: var(--surface); color: var(--ink-2); font-size: 10.5px;
+}
+.codeblock .copy:hover { border-color: var(--accent); color: var(--accent); }
+.agent-files { margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--rule); }
+.agent-files .t { margin-bottom: 6px; font-size: 12px; font-weight: 600; }
+.fileline { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.fileline .fname { flex: 1; color: var(--ink-2); font: 11.5px var(--mono); }
+.fileline .btn { padding: 4px 8px; font-size: 11px; }
+.codearea { width: 100%; min-height: 220px; resize: vertical; outline: none; }
+.agent-tip { margin-top: 6px; color: var(--ink-3); font-size: 11.5px; line-height: 1.6; }
+
+@media (max-width: 760px) {
+  .agent-grid { grid-template-columns: 1fr; }
+  .agent-os { flex-wrap: wrap; }
+  .agent-os .seg { width: 100%; }
+  .dialog.wide { max-width: 100%; }
+}
+
+.agent-base { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin: calc(-1 * var(--sp-2)) 0 var(--sp-4); }
+.agent-base label { font-size: 11.5px; color: var(--ink-3); }
+.agent-base input {
+  width: 320px; max-width: 100%; padding: 7px 10px;
+  border: 1px solid var(--rule); border-radius: 8px;
+  background: var(--surface); color: var(--ink); font: 12px var(--mono); outline: none;
+}
+.agent-base input:focus { border-color: var(--accent); }
+.agent-base .dim { color: var(--ink-3); font-size: 11px; }
+
+.agent-skeleton { height: 180px; margin-bottom: 0; }
+.codeblock pre { padding-right: 64px; }
+
+.agent-mode { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; margin-bottom: var(--sp-3); }
+.agent-mode .seg { width: 460px; max-width: 100%; margin: 0; }
+.agent-mode .seg button { font-size: 12px; padding-left: 4px; padding-right: 4px; }
+.agent-mode .dim { color: var(--ink-3); font-size: 11px; line-height: 1.5; }
+.dialog .desc code, .agent-step .s code, .agent-tip code {
+  font: 11px var(--mono); background: var(--paper-deep); border-radius: 4px; padding: 0 4px;
+}
+@media (max-width: 760px) {
+  .agent-mode .seg { width: 100%; }
+}
+
+/* 设备码：等宽、放大、字距拉开，方便和 App 上核对 */
+.device-code-input {
+  font: 500 17px/1.4 var(--mono);
+  letter-spacing: .12em;
+  text-align: center;
+  text-transform: uppercase;
+}

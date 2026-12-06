@@ -1,16 +1,20 @@
 # 生产入口：Caddy 负责 TLS，qclip 只监听容器内网。
 #
-# 把 ctx.example.com 换成你的域名，确保 A 记录已指向这台机器；
-# Caddy 会自动申请并续期证书（第一次启动需要 80/443 可达）。
+# 域名与邮箱不写死在这里：docker-compose.prod.yml 把 deploy/.env 里的
+# CTX_DOMAIN / ACME_EMAIL 注入成环境变量，Caddy 用 {$VAR} 读取。
+#
+# 第一次启动需要 80/443 可达，Caddy 才能申请证书。域名 A/AAAA 记录
+# 必须先指向这台机器。
+
 {
-	email you@example.com
+	email {$ACME_EMAIL:admin@example.com}
 }
 
-ctx.example.com {
+{$CTX_DOMAIN:ctx.example.com} {
 	encode zstd gzip
 
 	# 兜底限流：登录已经做了失败计数，这里再加一层总闸，防止有人刷接口。
-	# 需要 caddy-ratelimit 插件；没装就删掉这段。
+	# 需要 caddy-ratelimit 插件；没装就保持注释。
 	# rate_limit {
 	# 	zone ctx_all {
 	# 		key {remote_host}

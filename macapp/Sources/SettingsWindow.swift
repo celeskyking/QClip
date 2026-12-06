@@ -11,6 +11,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let urlField = NSTextField()
     private let tokenField = NSTextField()
     private let testButton = NSButton()
+    private let loginButton = NSButton()
+    private let bridgeLabel = NSTextField(labelWithString: "")
+    private let copyBridgeButton = NSButton()
     private let resultLabel = NSTextField(labelWithString: "")
     private let launchCheckbox = NSButton(checkboxWithTitle: "登录时自动启动", target: nil, action: nil)
     private let watchCheckbox = NSButton(checkboxWithTitle: "自动捕获剪贴板", target: nil, action: nil)
@@ -20,7 +23,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 500, height: 470),
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 580),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -31,6 +34,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
         buildUI()
         reloadValues()
+        LocalBridge.shared.onChange = { [weak self] in
+            self?.reloadBridgeStatus()
+        }
+        reloadBridgeStatus()
         window.center()
     }
 
@@ -123,7 +130,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let title = NSTextField(labelWithString: "连接到你的 qclip 服务")
         title.font = .systemFont(ofSize: 13, weight: .semibold)
 
-        let subtitle = NSTextField(labelWithString: "令牌在服务器上执行 qclip token 生成")
+        let subtitle = NSTextField(labelWithString: "用浏览器登录，或粘贴 qclip token 生成的令牌")
         subtitle.font = .systemFont(ofSize: 11)
         subtitle.textColor = .secondaryLabelColor
 
@@ -140,9 +147,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let urlRow = row([label("服务器地址", width: Self.labelWidth), urlField])
         stack.addArrangedSubview(urlRow)
 
-        // 访问令牌
+        // 访问令牌 + 浏览器登录
         style(tokenField, placeholder: "从 qclip token 复制", mono: true)
-        let tokenRow = row([label("访问令牌", width: Self.labelWidth), tokenField])
+        loginButton.title = "浏览器登录…"
+        loginButton.bezelStyle = .rounded
+        loginButton.target = self
+        loginButton.action = #selector(openDeviceLogin)
+        let tokenRow = row([label("访问令牌", width: Self.labelWidth), tokenField, loginButton])
         stack.addArrangedSubview(tokenRow)
 
         // 测试连接
@@ -158,6 +169,26 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let testRow = row([testIndent, testButton, resultLabel])
         stack.addArrangedSubview(testRow)
         testRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        // 本地桥状态：Agent 配置只包含 localhost URL，不含 token。
+        bridgeLabel.font = .systemFont(ofSize: 11.5)
+        bridgeLabel.textColor = .secondaryLabelColor
+        bridgeLabel.lineBreakMode = .byTruncatingTail
+        bridgeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        copyBridgeButton.title = "复制 Agent 配置"
+        copyBridgeButton.bezelStyle = .rounded
+        copyBridgeButton.target = self
+        copyBridgeButton.action = #selector(copyAgentConfig)
+        let bridgeRow = row([label("本地桥", width: Self.labelWidth), bridgeLabel, copyBridgeButton], spacing: 8)
+        stack.addArrangedSubview(bridgeRow)
+        bridgeRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        let bridgeHint = hint("Agent 配置固定为 http://127.0.0.1:8788/mcp；桥只监听本机，不需要 token。")
+        let bridgeHintIndent = NSView()
+        bridgeHintIndent.widthAnchor.constraint(equalToConstant: Self.labelWidth).isActive = true
+        let bridgeHintRow = row([bridgeHintIndent, bridgeHint], spacing: 0)
+        stack.addArrangedSubview(bridgeHintRow)
+        bridgeHintRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        stack.setCustomSpacing(2, after: bridgeRow)
 
         addSeparator(to: stack)
         stack.setCustomSpacing(18, after: stack.arrangedSubviews.last!)
@@ -224,7 +255,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     private func reloadValues() {
         urlField.stringValue = CtxClient.shared.baseURL
-        tokenField.stringValue = CtxClient.shared.token
+        // token 在 Keychain 里，不把明文回填到输入框；留空表示不修改。
+        tokenField.stringValue = ""
+        tokenField.placeholderString = CtxClient.shared.token.isEmpty
+            ? "粘贴访问令牌，或点「浏览器登录」"
+            : "已保存在 Keychain；留空不修改"
 
         if #available(macOS 13.0, *) {
             launchCheckbox.state = SMAppService.mainApp.status == .enabled ? .on : .off
@@ -238,13 +273,86 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         reloadValues()
     }
 
+    func beginDeviceLogin() {
+        openDeviceLogin()
+    }
+
     // MARK: - 动作
 
     @objc private func save() {
-        CtxClient.shared.baseURL = urlField.stringValue
-        CtxClient.shared.token = tokenField.stringValue
+        let urlText = urlField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let base = URL(string: urlText),
+              let scheme = base.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              base.host != nil else {
+            resultLabel.stringValue = "服务器地址不合法"
+            resultLabel.textColor = Theme.coral
+            return
+        }
+
+        CtxClient.shared.baseURL = urlText
+        let tokenText = tokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tokenText.isEmpty {
+            CtxClient.shared.token = tokenText
+        }
+        guard !CtxClient.shared.token.isEmpty else {
+            resultLabel.stringValue = "请先浏览器登录或填入令牌"
+            resultLabel.textColor = Theme.coral
+            return
+        }
         window?.close()
         AppSettings.didSave?()
+    }
+
+    @objc private func openDeviceLogin() {
+        let urlText = urlField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let base = URL(string: urlText),
+              let scheme = base.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              base.host != nil else {
+            resultLabel.stringValue = "先填一个合法的服务器地址"
+            resultLabel.textColor = Theme.coral
+            return
+        }
+        resultLabel.stringValue = "等待浏览器批准…"
+        resultLabel.textColor = .secondaryLabelColor
+        DeviceLogin.open(baseURL: urlText) { [weak self] handle in
+            guard let self else { return }
+            self.urlField.stringValue = CtxClient.shared.baseURL
+            self.reloadValues()
+            self.resultLabel.stringValue = "已连接为 \(handle)"
+            self.resultLabel.textColor = .systemGreen
+            AppSettings.didSave?()
+        }
+    }
+
+    @objc private func copyAgentConfig() {
+        let config = """
+        {
+          "mcpServers": {
+            "qclip": {
+              "type": "http",
+              "url": "http://127.0.0.1:8788/mcp"
+            }
+          }
+        }
+        """
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(config, forType: .string)
+        resultLabel.stringValue = "Agent 配置已复制"
+        resultLabel.textColor = .systemGreen
+    }
+
+    private func reloadBridgeStatus() {
+        bridgeLabel.stringValue = LocalBridge.shared.statusText
+        switch LocalBridge.shared.status {
+        case .running:
+            bridgeLabel.textColor = .systemGreen
+        case .failed:
+            bridgeLabel.textColor = Theme.coral
+        case .starting, .idle:
+            bridgeLabel.textColor = .secondaryLabelColor
+        }
     }
 
     @objc private func cancelBtn() {
@@ -260,7 +368,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func testConnection() {
         let urlText = urlField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let tokenText = tokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typedToken = tokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tokenText = typedToken.isEmpty ? CtxClient.shared.token : typedToken
 
         guard let base = URL(string: urlText), !tokenText.isEmpty else {
             resultLabel.stringValue = "地址或令牌为空"
@@ -336,6 +445,11 @@ enum AppSettings {
         NSApp.activate(ignoringOtherApps: true)
         controller?.showWindow(nil)
         controller?.window?.makeKeyAndOrderFront(nil)
+    }
+
+    static func openDeviceLogin() {
+        open()
+        controller?.beginDeviceLogin()
     }
 
     static func close() {

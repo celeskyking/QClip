@@ -1,41 +1,95 @@
-# 本地开发用的最小栈：Postgres + ctxd。
+# QClip 单机栈：Postgres + qclip。适合本机、家庭服务器、内网。
 #
-# 注意：5432 被占用的机器很多，所以宿主机映射到 5433。
-# 生产环境请把 db 换成托管 Postgres，qclip 前面加 Caddy 做 TLS。
+# 一条命令启动（不需要先准备 .env）：
+#
+#   docker compose up -d --build
+#   open http://127.0.0.1:8787        # 首次打开会引导创建管理员
+#
+# 首次启动会自动生成主密钥并存到数据卷的 /data/kek；导出方式见 docs/deploy.md。
+# 公网部署请用 deploy/docker-compose.prod.yml（带 Caddy 自动 TLS）。
+#
+# 可选配置写在 .env（不存在也能启动）。常用项：
+#   POSTGRES_PASSWORD      数据库密码（默认仅本机开发用）
+#   QCLIP_BIND             宿主机监听地址，默认 127.0.0.1:8787
+#   QCLIP_VERSION          镜像标签 / 版本号
+#   CTX_PUBLIC_URL         对外地址，拼签名链接用
+#   CTX_TTL_HOURS / CTX_MAX_UPLOAD_MB / CTX_MAX_INLINE_KB
+#   CTX_BOOTSTRAP_HANDLE / CTX_BOOTSTRAP_PASSWORD   预置管理员（CI 用）
+#   CTX_BLOB_*             对象存储配置
+# 主密钥默认自动生成；要固定它就在 .env 里设 CTX_KEK（换/丢都会让旧数据读不出来）。
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
   db:
     image: postgres:17-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ctx
-      POSTGRES_PASSWORD: ctx-dev-only
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ctx-dev-only}
       POSTGRES_DB: ctx
-    ports:
-      - "5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ctx -d ctx"]
-      interval: 3s
+      interval: 5s
       timeout: 3s
       retries: 20
+    logging: *default-logging
+    # 5433 是给本机 CLI / make run 用的（5432 常被本机 Postgres 占用）。
+    # 只绑 127.0.0.1，不暴露到局域网。
+    ports:
+      - "127.0.0.1:5433:5432"
 
   qclip:
-    build: .
+    build:
+      context: .
+      args:
+        VERSION: ${QCLIP_VERSION:-dev}
+    image: qclip:${QCLIP_VERSION:-local}
+    restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
+    # .env 可选（需要 Docker Compose v2.24+）：用于传入 CTX_* 高级配置，
+    # 例如 S3 对象存储、限流参数等没有在上面列出的变量。
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
-      # 容器内走 service name，覆盖 .env 里给本机 CLI 用的地址。
-      CTX_DATABASE_URL: postgres://ctx:ctx-dev-only@db:5432/ctx?sslmode=disable
+      # 容器内走 service name，覆盖 .env 里给本机 CLI 用的 127.0.0.1:5433。
+      CTX_DATABASE_URL: postgres://ctx:${POSTGRES_PASSWORD:-ctx-dev-only}@db:5432/ctx?sslmode=disable
       CTX_ADDR: 0.0.0.0:8787
+      CTX_BLOB_DIR: /data/blobs
+      # 主密钥：CTX_KEK（来自 .env）优先；没设就读 /data/kek；文件不存在时自动生成。
+      CTX_KEK_FILE: /data/kek
+      CTX_KEK_AUTOGEN: ${CTX_KEK_AUTOGEN:-1}
+      # 下面这些从 .env 读取，没写就用二进制默认值。
+      CTX_PUBLIC_URL: ${CTX_PUBLIC_URL:-http://127.0.0.1:8787}
+      CTX_TTL_HOURS: ${CTX_TTL_HOURS:-168}
+      CTX_MAX_UPLOAD_MB: ${CTX_MAX_UPLOAD_MB:-50}
+      CTX_MAX_INLINE_KB: ${CTX_MAX_INLINE_KB:-256}
+      CTX_BOOTSTRAP_HANDLE: ${CTX_BOOTSTRAP_HANDLE:-}
+      CTX_BOOTSTRAP_PASSWORD: ${CTX_BOOTSTRAP_PASSWORD:-}
     ports:
-      - "8787:8787"
+      # 默认只监听本机。局域网访问改成 QCLIP_BIND=0.0.0.0:8787；
+      # 公网请走 deploy/ 里的 Caddy，不要直接暴露这个端口。
+      - "${QCLIP_BIND:-127.0.0.1:8787}:8787"
     volumes:
       - ctxdata:/data
-    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8787/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
 
 volumes:
   pgdata:

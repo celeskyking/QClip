@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sky/cloud-clipdaboard/internal/envelope"
 )
 
@@ -40,13 +38,13 @@ func (s *Store) GetStorageConfig(ctx context.Context) (StorageConfig, StorageSec
 		secretCT  []byte
 		updatedAt time.Time
 	)
-	err := s.pool.QueryRow(ctx, `
+	err := s.db.QueryRow(ctx, `
 		select provider, endpoint, region, bucket, access_key_ct, secret_key_ct,
 		       use_ssl, path_style, updated_at
 		  from storage_config where id = true`).
 		Scan(&cfg.Provider, &cfg.Endpoint, &cfg.Region, &cfg.Bucket,
 			&accessCT, &secretCT, &cfg.UseSSL, &cfg.PathStyle, &updatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, errNoRows) {
 		return StorageConfig{Provider: "local", UseSSL: true}, StorageSecrets{}, nil
 	}
 	if err != nil {
@@ -83,7 +81,7 @@ func (s *Store) SaveStorageConfig(ctx context.Context, cfg StorageConfig, secret
 	}
 
 	// 空密钥 = 不改动：直接沿用旧值。
-	_, err = s.pool.Exec(ctx, `
+	_, err = s.db.Exec(ctx, `
 		insert into storage_config (id, provider, endpoint, region, bucket,
 		                            access_key_ct, secret_key_ct, use_ssl, path_style, updated_at)
 		values (true, $1, $2, $3, $4, $5, $6, $7, $8, now())
@@ -107,7 +105,7 @@ func (s *Store) SaveStorageConfig(ctx context.Context, cfg StorageConfig, secret
 
 // ClearStorageConfig 回到本地存储。
 func (s *Store) ClearStorageConfig(ctx context.Context) error {
-	_, err := s.pool.Exec(ctx, `delete from storage_config where id = true`)
+	_, err := s.db.Exec(ctx, `delete from storage_config where id = true`)
 	if err != nil {
 		return fmt.Errorf("store: clear storage config: %w", err)
 	}

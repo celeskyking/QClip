@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var currentSpec = HotkeySpec.load()
     private var hotKeyLabel: NSMenuItem!
     private var watchItem: NSMenuItem!
+    private var autoUpdateItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         FileLog.write("launch bundle=\(Bundle.main.bundlePath) trusted=\(Paster.isTrusted ? 1 : 0)")
@@ -17,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppSettings.didSave = { [weak self] in
             self?.restartWatcherIfNeeded()
             self?.panelController.show()
+            LocalBridge.shared.sync()
         }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -59,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         restartWatcherIfNeeded()
+        LocalBridge.shared.sync()
 
         registerHotkey()
 
@@ -88,6 +91,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        // 更新检查在后台静默进行；没配置更新源的构建什么也不做。
+        Updater.shared.scheduleAutoCheck()
+
         // 调试开关：启动即打开设置窗口，方便检查布局（约束冲突会打到 stderr）。
         if ProcessInfo.processInfo.environment["CTX_OPEN_SETTINGS"] == "1" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
@@ -104,6 +110,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        LocalBridge.shared.stop()
+    }
 
     private func registerHotkey() {
         hotKey = HotKey(keyCode: currentSpec.keyCode, modifiers: currentSpec.modifiers) { [weak self] in
@@ -138,8 +148,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "关于 QClip", action: #selector(showAbout), keyEquivalent: "")
             .target = self
+        if UpdateConfig.isConfigured {
+            appMenu.addItem(withTitle: "检查更新…", action: #selector(checkForUpdates), keyEquivalent: "")
+                .target = self
+        }
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "设置…", action: #selector(showSettings), keyEquivalent: ",")
+            .target = self
+        appMenu.addItem(withTitle: "连接新设备…", action: #selector(showDeviceLogin), keyEquivalent: "")
             .target = self
         appMenu.addItem(withTitle: "自检与权限…", action: #selector(showDiagnostics), keyEquivalent: "")
             .target = self
@@ -185,9 +201,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.target = self
         menu.addItem(settings)
 
+        let connect = NSMenuItem(title: "连接新设备…", action: #selector(showDeviceLogin), keyEquivalent: "")
+        connect.target = self
+        menu.addItem(connect)
+
         let perm = NSMenuItem(title: "自检与权限…", action: #selector(showDiagnostics), keyEquivalent: "")
         perm.target = self
         menu.addItem(perm)
+
+        if UpdateConfig.isConfigured {
+            menu.addItem(.separator())
+
+            let update = NSMenuItem(title: "检查更新…", action: #selector(checkForUpdates), keyEquivalent: "")
+            update.target = self
+            menu.addItem(update)
+
+            let auto = NSMenuItem(title: "自动检查更新", action: #selector(toggleAutoUpdate), keyEquivalent: "")
+            auto.target = self
+            auto.state = Updater.shared.autoCheckEnabled ? .on : .off
+            menu.addItem(auto)
+            autoUpdateItem = auto
+        }
 
         menu.addItem(.separator())
 
@@ -256,6 +290,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func showDiagnostics() {
         Diagnostics.open()
+    }
+
+    @objc private func showDeviceLogin() {
+        AppSettings.openDeviceLogin()
+    }
+
+    @objc private func checkForUpdates() {
+        Updater.shared.check(userInitiated: true)
+    }
+
+    @objc private func toggleAutoUpdate() {
+        Updater.shared.autoCheckEnabled.toggle()
+        autoUpdateItem?.state = Updater.shared.autoCheckEnabled ? .on : .off
     }
 
     @objc private func openAccessibility() {

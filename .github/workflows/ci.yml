@@ -1,0 +1,119 @@
+name: ci
+
+# 日常 CI：Go 测试（含真实 Postgres）、格式/静态检查、macOS 构建 + DMG 冒烟。
+# 发版不在这里，见 release.yml（推 v* tag 触发）。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go tests (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ctx
+          POSTGRES_PASSWORD: ctx
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ctx -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # store 的数据库测试会自己建临时库再删掉，所以这里连 postgres 库即可。
+      CTX_TEST_DSN: postgres://ctx:ctx@127.0.0.1:5432/postgres?sslmode=disable
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: gofmt
+        run: |
+          files="$(git ls-files '*.go')"
+          [ -z "$files" ] && exit 0
+          unformatted="$(gofmt -l $files)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt needed on:" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test ./... -count=1
+
+      # 上面的 job 用 Postgres；这里再跑一遍 SQLite 后端，避免只有本机覆盖。
+      - name: go test (sqlite)
+        run: CTX_TEST_DSN= go test ./internal/store -count=1
+
+      - name: shell scripts
+        run: |
+          for f in scripts/*.sh macapp/build.sh; do
+            echo "checking $f"
+            bash -n "$f"
+          done
+
+  macos:
+    name: macOS app + DMG
+    runs-on: macos-14
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Swift/Go update signature self-check
+        run: make update-selftest
+
+      - name: Build app + DMG
+        run: make dmg
+
+      - name: Inspect DMG
+        run: |
+          DMG="$(ls dist/QClip-*.dmg | head -1)"
+          echo "checking $DMG"
+          MOUNT="$(hdiutil attach -nobrowse -readonly "$DMG" | awk -F'\t' '/\/Volumes\// {print $NF; exit}')"
+          if [ -z "$MOUNT" ]; then
+            echo "cannot find mount point" >&2
+            exit 1
+          fi
+          ls -la "$MOUNT"
+          test -L "$MOUNT/Applications"
+          codesign --verify --deep --strict "$MOUNT/QClip.app"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$MOUNT/QClip.app/Contents/Info.plist"
+          hdiutil detach "$MOUNT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QClip-dmg-unsigned
+          path: dist/QClip-*.dmg
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,255 @@
+name: release
+
+# 推一个 v* tag 就发布，App 和服务端同一个版本一起出：
+#   Go 测试 → 多架构服务端镜像 → macOS DMG + 更新 zip + 服务端二进制 + SHA256SUMS → GitHub Release。
+#
+# 需要的 repository secret 只有一个：
+#   UPDATE_SIGNING_KEY   keys/update-ed25519.key 的内容（base64 种子）
+#
+# 可选（想要别人双击就能装才需要）：
+#   APPLE_CERT_P12       Developer ID Application 证书 .p12 的 base64
+#   APPLE_CERT_PASSWORD  证书密码
+#   KEYCHAIN_PASSWORD    CI 临时钥匙串密码（随便生成一个）
+#   APPLE_ID             公证用的 Apple ID
+#   APPLE_TEAM_ID        Team ID
+#   APPLE_APP_PASSWORD   Apple ID 的 app-specific password
+#
+# 注意：macos-14 runner 是 arm64，只产出 arm64 包。需要 Intel 包时在 Intel 机器上
+# 跑 scripts/release.sh --merge 合并，或再加一个 macos-13 job（见 docs/update.md）。
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "要发布的版本号（必须与 internal/version/version.go 一致）"
+        required: true
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Go tests before publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ctx
+          POSTGRES_PASSWORD: ctx
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ctx -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CTX_TEST_DSN: postgres://ctx:ctx@127.0.0.1:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go test ./... -count=1
+
+  image:
+    name: Server image (ghcr.io)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          SRC="$(sed -n 's/^var Version = "\(.*\)"/\1/p' internal/version/version.go)"
+          if [ -z "$VERSION" ] || [ "$VERSION" != "$SRC" ]; then
+            echo "version '$VERSION' does not match internal/version/version.go ('$SRC')" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Image name
+        id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+          tags: |
+            ${{ steps.image.outputs.name }}:${{ steps.version.outputs.version }}
+            ${{ steps.image.outputs.name }}:latest
+
+  macos:
+    needs: [verify, image]
+    runs-on: macos-14
+    env:
+      APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+      APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+      KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Go ↔ Swift signature self-check
+        run: make update-selftest
+
+      - name: Resolve version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          case "$VERSION" in
+            *[!0-9A-Za-z._-]*)
+              echo "refusing suspicious version string: $VERSION" >&2
+              exit 1
+              ;;
+          esac
+          SRC="$(sed -n 's/^var Version = "\(.*\)"/\1/p' internal/version/version.go)"
+          if [ -z "$VERSION" ] || [ "$VERSION" != "$SRC" ]; then
+            echo "version '$VERSION' does not match internal/version/version.go ('$SRC')" >&2
+            echo "bump the version and commit it before tagging" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "releasing $VERSION"
+
+      - name: Install update signing key
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "missing repository secret UPDATE_SIGNING_KEY" >&2
+            echo "run 'make keys' locally and add keys/update-ed25519.key as the secret" >&2
+            exit 1
+          fi
+          umask 077
+          mkdir -p keys
+          printf '%s' "$UPDATE_SIGNING_KEY" | tr -d '[:space:]' > keys/update-ed25519.key
+          go run ./cmd/qclip-release pubkey -key keys/update-ed25519.key > keys/update-ed25519.pub
+          echo "public key (must match existing installs):"
+          cat keys/update-ed25519.pub
+
+      - name: Check distribution credentials
+        run: |
+          if [ -n "$APPLE_CERT_P12" ]; then
+            for name in APPLE_CERT_PASSWORD KEYCHAIN_PASSWORD APPLE_ID APPLE_TEAM_ID APPLE_APP_PASSWORD; do
+              if [ -z "${!name}" ]; then
+                echo "APPLE_CERT_P12 is set but $name is missing" >&2
+                echo "a Developer ID build without notarization is rejected by Gatekeeper" >&2
+                exit 1
+              fi
+            done
+          fi
+
+      - name: Import Developer ID certificate
+        if: env.APPLE_CERT_P12 != ''
+        run: |
+          echo "$APPLE_CERT_P12" | base64 -D > "$RUNNER_TEMP/cert.p12"
+          KEYCHAIN="$RUNNER_TEMP/build.keychain"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security default-keychain -s "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" \
+            -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s \
+            -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" \
+            $(security list-keychains -d user | tr -d '"')
+
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" \
+            | sed -n 's/.*"\(Developer ID Application[^"]*\)".*/\1/p' | head -1)"
+          if [ -z "$IDENTITY" ]; then
+            echo "no Developer ID Application identity found in the imported certificate" >&2
+            exit 1
+          fi
+          echo "signing as: $IDENTITY"
+          echo "CTX_CODESIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          rm -f "$RUNNER_TEMP/cert.p12"
+
+      - name: Store notarization credentials
+        if: env.APPLE_CERT_P12 != ''
+        run: |
+          xcrun notarytool store-credentials qclip-notary \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD"
+          echo "CTX_NOTARY_PROFILE=qclip-notary" >> "$GITHUB_ENV"
+
+      - name: Build, sign, publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CTX_UPDATE_KEY_FILE: keys/update-ed25519.key
+          CTX_UPDATE_PUBKEY_FILE: keys/update-ed25519.pub
+          CTX_UPDATE_REPO: ${{ github.repository }}
+          CTX_UPDATE_FEED: https://github.com/${{ github.repository }}/releases/latest/download/latest.json
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          ARGS=(--publish github --version "$VERSION")
+          if [ -f "docs/releases/$VERSION.md" ]; then
+            ARGS+=(--notes-file "docs/releases/$VERSION.md")
+          fi
+          ./scripts/release.sh "${ARGS[@]}"
+
+      - name: Summary
+        run: |
+          {
+            echo "## QClip ${{ steps.version.outputs.version }}"
+            echo
+            echo "feed: https://github.com/${{ github.repository }}/releases/latest/download/latest.json"
+            echo
+            echo "assets:"
+            ls -lh dist/releases/
+          } >> "$GITHUB_STEP_SUMMARY"

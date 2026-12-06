@@ -1,8 +1,11 @@
-// Package store 是唯一接触 Postgres 的层。
+// Package store 是唯一接触数据库的层。
 //
 // 两条纪律：
 //  1. 任何查询都必须带 tenant_id 条件，不允许出现"全局查询"。
 //  2. 正文只以密文形态落库，解密只发生在 Content()。
+//
+// 支持 Postgres（多租户、多进程、GIN 检索）和 SQLite（个人/单机）。
+// 两者共用同一套业务代码，方言差异在 db.go 里收敛。
 package store
 
 import (
@@ -14,8 +17,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sky/cloud-clipdaboard/internal/blob"
@@ -27,6 +28,9 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
+//go:embed schema_sqlite.sql
+var schemaSQLite string
+
 var (
 	// ErrNotFound 统一表示"不存在或不属于你"。两者刻意不区分，
 	// 否则 404 与 403 的差异本身就成了跨租户探测手段。
@@ -35,34 +39,76 @@ var (
 	ErrConflict = errors.New("store: conflict")
 )
 
-// Store 封装连接池与密钥。
+// Store 封装数据库连接与密钥。
 type Store struct {
-	pool *pgxpool.Pool
-	kek  []byte
-	blob blob.Storage
+	db      db
+	dialect dialect
+	kek     []byte
+	blob    blob.Storage
+
+	// 首次初始化需要串行化：SQLite 没有 advisory lock，
+	// Postgres 虽然有，但单进程内用 mutex 更简单。
+	bootstrapMu sync.Mutex
 
 	dekMu sync.RWMutex
 	deks  map[string][]byte
 }
 
-// Open 建立连接池。这里不 ping，让调用方决定何时探活。
+// Open 按 DSN 选择后端：
+//
+//	postgres://...  或 postgresql://...  → Postgres
+//	sqlite:///path  或 file:/path        → SQLite
+//
+// SQLite 只支持单实例；Postgres 用于多租户/多进程部署。
 func Open(ctx context.Context, dsn string, kek []byte, blobs blob.Storage) (*Store, error) {
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		return nil, fmt.Errorf("store: connect: %w", err)
+	s := &Store{kek: kek, blob: blobs, deks: map[string][]byte{}}
+
+	switch {
+	case strings.HasPrefix(dsn, "postgres://"), strings.HasPrefix(dsn, "postgresql://"):
+		pool, err := pgxpool.New(ctx, dsn)
+		if err != nil {
+			return nil, fmt.Errorf("store: connect postgres: %w", err)
+		}
+		s.db = &pgDB{pool: pool}
+		s.dialect = dialectPostgres
+	case strings.HasPrefix(dsn, "sqlite://"), strings.HasPrefix(dsn, "file:"), dsn == ":memory:":
+		sqldb, err := openSQLite(dsn)
+		if err != nil {
+			return nil, err
+		}
+		if err := sqldb.PingContext(ctx); err != nil {
+			_ = sqldb.Close()
+			return nil, fmt.Errorf("store: connect sqlite: %w", err)
+		}
+		s.db = &sqliteDB{db: sqldb}
+		s.dialect = dialectSQLite
+	default:
+		return nil, fmt.Errorf("store: unsupported dsn %q (want postgres:// or sqlite://)", dsn)
 	}
-	return &Store{pool: pool, kek: kek, blob: blobs, deks: map[string][]byte{}}, nil
+	return s, nil
+}
+
+// Driver 返回 "postgres" / "sqlite"，用于启动日志。
+func (s *Store) Driver() string {
+	if s.dialect == dialectSQLite {
+		return "sqlite"
+	}
+	return "postgres"
 }
 
 // Close 释放连接池。
-func (s *Store) Close() { s.pool.Close() }
+func (s *Store) Close() { s.db.Close() }
 
 // Ping 探活，供 readiness 用。
-func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
+func (s *Store) Ping(ctx context.Context) error { return s.db.Ping(ctx) }
 
 // Migrate 建表，幂等。
 func (s *Store) Migrate(ctx context.Context) error {
-	if _, err := s.pool.Exec(ctx, schemaSQL); err != nil {
+	schema := schemaSQL
+	if s.dialect == dialectSQLite {
+		schema = schemaSQLite
+	}
+	if _, err := s.db.Exec(ctx, schema); err != nil {
 		return fmt.Errorf("store: migrate: %w", err)
 	}
 	return nil
@@ -79,7 +125,7 @@ type BootstrapResult struct {
 // CountTenants 返回实例里的账号数。
 func (s *Store) CountTenants(ctx context.Context) (int, error) {
 	var n int
-	err := s.pool.QueryRow(ctx, `select count(*) from tenants`).Scan(&n)
+	err := s.db.QueryRow(ctx, `select count(*) from tenants`).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("store: count tenants: %w", err)
 	}
@@ -91,14 +137,20 @@ func (s *Store) CountTenants(ctx context.Context) (int, error) {
 // 用事务级 advisory lock 串行化：否则两个并发的首次初始化请求会各建一个账号，
 // 然后其中一个是 owner、另一个不是，形成"双管理员"这种难解释的状态。
 func (s *Store) CreateFirstOwner(ctx context.Context, handle, passwordHash string) (string, error) {
-	tx, err := s.pool.Begin(ctx)
+	s.bootstrapMu.Lock()
+	defer s.bootstrapMu.Unlock()
+
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('ctx-first-owner'))`); err != nil {
-		return "", fmt.Errorf("store: lock: %w", err)
+	// SQLite 没有 advisory lock：进程内 mutex + 单连接已经足够。
+	if s.dialect == dialectPostgres {
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('ctx-first-owner'))`); err != nil {
+			return "", fmt.Errorf("store: lock: %w", err)
+		}
 	}
 	var n int
 	if err := tx.QueryRow(ctx, `select count(*) from tenants`).Scan(&n); err != nil {
@@ -135,8 +187,10 @@ func (s *Store) Bootstrap(ctx context.Context, handle, passwordHash string) (Boo
 	if passwordHash == "" {
 		return BootstrapResult{Fresh: false}, nil
 	}
+	s.bootstrapMu.Lock()
+	defer s.bootstrapMu.Unlock()
 	var n int
-	if err := s.pool.QueryRow(ctx, `select count(*) from tenants`).Scan(&n); err != nil {
+	if err := s.db.QueryRow(ctx, `select count(*) from tenants`).Scan(&n); err != nil {
 		return BootstrapResult{}, fmt.Errorf("store: count tenants: %w", err)
 	}
 	if n > 0 {
@@ -153,7 +207,7 @@ func (s *Store) Bootstrap(ctx context.Context, handle, passwordHash string) (Boo
 		return BootstrapResult{}, err
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return BootstrapResult{}, fmt.Errorf("store: begin: %w", err)
 	}
@@ -185,16 +239,32 @@ func (s *Store) Bootstrap(ctx context.Context, handle, passwordHash string) (Boo
 }
 
 // CreateDevice 签发一枚新令牌，用于多端接入或轮换。
+// 默认给完整权限（CLI 要能 put）；agent 专用令牌用 CreateDeviceScoped 收紧。
 func (s *Store) CreateDevice(ctx context.Context, tenantID, name, platform string) (string, error) {
+	return s.CreateDeviceScoped(ctx, tenantID, name, platform, nil)
+}
+
+// CreateDeviceScoped 签发指定 scope 的令牌。scopes 为空时使用数据库默认值
+// （read:self + write:self），不会出现"忘了传就变成只读"的意外。
+func (s *Store) CreateDeviceScoped(ctx context.Context, tenantID, name, platform string, scopes []string) (string, error) {
 	token, err := envelope.NewToken()
 	if err != nil {
 		return "", err
 	}
-	if _, err := s.pool.Exec(ctx,
-		`insert into devices (id, tenant_id, name, platform, token_hash)
-		 values ($1, $2, $3, $4, $5)`,
-		id.New(), tenantID, name, platform, envelope.HashToken(token)); err != nil {
-		return "", fmt.Errorf("store: create device: %w", err)
+	var execErr error
+	if len(scopes) == 0 {
+		_, execErr = s.db.Exec(ctx,
+			`insert into devices (id, tenant_id, name, platform, token_hash)
+			 values ($1, $2, $3, $4, $5)`,
+			id.New(), tenantID, name, platform, envelope.HashToken(token))
+	} else {
+		_, execErr = s.db.Exec(ctx,
+			`insert into devices (id, tenant_id, name, platform, token_hash, scopes)
+			 values ($1, $2, $3, $4, $5, $6)`,
+			id.New(), tenantID, name, platform, envelope.HashToken(token), s.scopeArg(scopes))
+	}
+	if execErr != nil {
+		return "", fmt.Errorf("store: create device: %w", execErr)
 	}
 	return token, nil
 }
@@ -205,23 +275,29 @@ func (s *Store) Authenticate(ctx context.Context, token string) (model.Principal
 		return model.Principal{}, ErrNotFound
 	}
 	var p model.Principal
-	err := s.pool.QueryRow(ctx,
-		`select id, tenant_id from devices
+	var scopesRaw string
+	err := s.db.QueryRow(ctx,
+		`select id, tenant_id, `+s.scopeExpr("scopes")+` from devices
 		 where token_hash = $1 and revoked_at is null`,
-		envelope.HashToken(token)).Scan(&p.TokenID, &p.TenantID)
-	if errors.Is(err, pgx.ErrNoRows) {
+		envelope.HashToken(token)).Scan(&p.TokenID, &p.TenantID, &scopesRaw)
+	if errors.Is(err, errNoRows) {
 		return model.Principal{}, ErrNotFound
 	}
 	if err != nil {
 		return model.Principal{}, fmt.Errorf("store: authenticate: %w", err)
 	}
 	p.DeviceID = p.TokenID
-	p.Scopes = []string{"read:self"}
+	scopes := parseScopes(scopesRaw)
+	// 兼容升级前的老行：空 scope 视为完整权限，不要因为迁移把 CLI 变成只读。
+	if len(scopes) == 0 {
+		scopes = []string{"read:self", "write:self"}
+	}
+	p.Scopes = scopes
 	go func(deviceID string) {
 		// 更新时间戳失败不影响请求本身，用独立上下文避免被请求取消带走。
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_, _ = s.pool.Exec(ctx, `update devices set last_seen_at = now() where id = $1`, deviceID)
+		_, _ = s.db.Exec(ctx, `update devices set last_seen_at = now() where id = $1`, deviceID)
 	}(p.DeviceID)
 	return p, nil
 }
@@ -268,7 +344,7 @@ func (s *Store) CreateItem(ctx context.Context, tenantID string, in CreateItemIn
 		expires = &t
 	}
 
-	_, err = s.pool.Exec(ctx, `
+	_, err = s.db.Exec(ctx, `
 		insert into items (id, tenant_id, kind, title, mime, bytes, sha256, blob_key,
 		                   content_ct, source_app, source_url, thread_id, sensitivity,
 		                   cek_wrapped, expires_at)
@@ -276,7 +352,8 @@ func (s *Store) CreateItem(ctx context.Context, tenantID string, in CreateItemIn
 		in.ID, tenantID, in.Kind, in.Title, in.Mime, in.Bytes, in.Sha256, in.BlobKey,
 		in.ContentCT, in.SourceApp, in.SourceURL, in.ThreadID, sens, wrapped, expires)
 	if err != nil {
-		if strings.Contains(err.Error(), "duplicate key") {
+		if strings.Contains(err.Error(), "duplicate key") ||
+			strings.Contains(err.Error(), "UNIQUE constraint failed") {
 			return model.Item{}, ErrConflict
 		}
 		return model.Item{}, fmt.Errorf("store: insert item: %w", err)
@@ -303,7 +380,7 @@ type rowScanner interface {
 func scanItem(sc rowScanner, extra ...any) (model.Item, error) {
 	var (
 		it  model.Item
-		exp pgtype.Timestamptz
+		exp nullTime
 	)
 	dest := []any{&it.ID, &it.TenantID, &it.Kind, &it.Title, &it.Mime, &it.Bytes,
 		&it.Sha256, &it.BlobKey, &it.ContentCT, &it.SourceApp, &it.SourceURL,
@@ -311,7 +388,7 @@ func scanItem(sc rowScanner, extra ...any) (model.Item, error) {
 		&exp, &it.CapturedAt, &it.LastSeenAt, &it.SeenCount, &it.Summary}
 	dest = append(dest, extra...)
 	err := sc.Scan(dest...)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, errNoRows) {
 		return model.Item{}, ErrNotFound
 	}
 	if err != nil {
@@ -326,7 +403,7 @@ func scanItem(sc rowScanner, extra ...any) (model.Item, error) {
 
 // GetItem 按 id 取一条，租户不匹配等同于不存在。
 func (s *Store) GetItem(ctx context.Context, tenantID, itemID string) (model.Item, error) {
-	return scanItem(s.pool.QueryRow(ctx,
+	return scanItem(s.db.QueryRow(ctx,
 		`select `+itemCols+` from items
 		 where id = $1 and tenant_id = $2 and deleted_at is null`, itemID, tenantID))
 }
@@ -367,7 +444,7 @@ func (s *Store) ListItems(ctx context.Context, tenantID string, o ListOptions) (
 	args = append(args, o.Limit, o.Offset)
 	q += fmt.Sprintf(" order by captured_at desc, id desc limit $%d offset $%d", len(args)-1, len(args))
 
-	rows, err := s.pool.Query(ctx, q, args...)
+	rows, err := s.db.Query(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: list items: %w", err)
 	}
@@ -386,7 +463,7 @@ func (s *Store) ListItems(ctx context.Context, tenantID string, o ListOptions) (
 
 // Promote 把一条从 transient 升级为永久保留，person 显式动作。
 func (s *Store) Promote(ctx context.Context, tenantID, itemID string) error {
-	tag, err := s.pool.Exec(ctx,
+	tag, err := s.db.Exec(ctx,
 		`update items set state = 'promoted', expires_at = null
 		 where id = $1 and tenant_id = $2 and deleted_at is null`, itemID, tenantID)
 	if err != nil {
@@ -400,7 +477,7 @@ func (s *Store) Promote(ctx context.Context, tenantID, itemID string) error {
 
 // SoftDelete 打删除标记，内容在 Sweep 中真正消失。
 func (s *Store) SoftDelete(ctx context.Context, tenantID, itemID string) error {
-	tag, err := s.pool.Exec(ctx,
+	tag, err := s.db.Exec(ctx,
 		`update items set deleted_at = now() where id = $1 and tenant_id = $2 and deleted_at is null`,
 		itemID, tenantID)
 	if err != nil {
@@ -417,7 +494,7 @@ func (s *Store) SoftDelete(ctx context.Context, tenantID, itemID string) error {
 // 只做"取消删除标记"，不回填任何内容——因为内容从来没被真正删掉，
 // 这也正是把删除做成软删的理由：撤销是免费的。
 func (s *Store) Restore(ctx context.Context, tenantID, itemID string) error {
-	tag, err := s.pool.Exec(ctx,
+	tag, err := s.db.Exec(ctx,
 		`update items set deleted_at = null
 		 where id = $1 and tenant_id = $2 and deleted_at is not null`, itemID, tenantID)
 	if err != nil {
@@ -434,9 +511,16 @@ func (s *Store) TouchSeen(ctx context.Context, tenantID string, ids []string) er
 	if len(ids) == 0 {
 		return nil
 	}
-	_, err := s.pool.Exec(ctx,
+	placeholders := make([]string, len(ids))
+	args := make([]any, 0, len(ids)+1)
+	args = append(args, tenantID)
+	for i, id := range ids {
+		args = append(args, id)
+		placeholders[i] = fmt.Sprintf("$%d", len(args))
+	}
+	_, err := s.db.Exec(ctx,
 		`update items set last_seen_at = now(), seen_count = seen_count + 1
-		 where tenant_id = $1 and id = any($2)`, tenantID, ids)
+		 where tenant_id = $1 and id in (`+strings.Join(placeholders, ",")+`)`, args...)
 	if err != nil {
 		return fmt.Errorf("store: touch seen: %w", err)
 	}
@@ -445,7 +529,7 @@ func (s *Store) TouchSeen(ctx context.Context, tenantID string, ids []string) er
 
 // RecordBlob 登记一个已上传的密文对象。
 func (s *Store) RecordBlob(ctx context.Context, tenantID, key string, size int64, sha string) error {
-	_, err := s.pool.Exec(ctx,
+	_, err := s.db.Exec(ctx,
 		`insert into blobs (key, tenant_id, bytes, sha256) values ($1,$2,$3,$4)`,
 		key, tenantID, size, sha)
 	if err != nil {
@@ -456,10 +540,10 @@ func (s *Store) RecordBlob(ctx context.Context, tenantID, key string, size int64
 
 // BlobInfo 返回登记信息，用于校验 item 引用的 blob 确实属于本租户。
 func (s *Store) BlobInfo(ctx context.Context, tenantID, key string) (size int64, sha string, err error) {
-	err = s.pool.QueryRow(ctx,
+	err = s.db.QueryRow(ctx,
 		`select bytes, sha256 from blobs where key = $1 and tenant_id = $2`,
 		key, tenantID).Scan(&size, &sha)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, errNoRows) {
 		return 0, "", ErrNotFound
 	}
 	return size, sha, err
@@ -467,7 +551,7 @@ func (s *Store) BlobInfo(ctx context.Context, tenantID, key string) (size int64,
 
 // Sweep 清理过期的 transient 条目及其密文。返回清理条数。
 func (s *Store) Sweep(ctx context.Context) (int, error) {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		select id, tenant_id, blob_key from items
 		 where expires_at is not null and expires_at < now()
 		   and state = 'transient' and deleted_at is null
@@ -496,9 +580,9 @@ func (s *Store) Sweep(ctx context.Context) (int, error) {
 			if err := s.blob.Delete(ctx, v.blobKey); err != nil {
 				continue // 密文删不掉就先留着行，下一轮重试
 			}
-			_, _ = s.pool.Exec(ctx, `delete from blobs where key = $1`, v.blobKey)
+			_, _ = s.db.Exec(ctx, `delete from blobs where key = $1`, v.blobKey)
 		}
-		if _, err := s.pool.Exec(ctx,
+		if _, err := s.db.Exec(ctx,
 			`delete from items where id = $1 and tenant_id = $2`, v.id, v.tenant); err != nil {
 			continue
 		}
@@ -508,7 +592,7 @@ func (s *Store) Sweep(ctx context.Context) (int, error) {
 
 // Audit 记一条审计。失败不阻断业务，但会留下"没记上"的事实。
 func (s *Store) Audit(ctx context.Context, tenantID, actorType, actorID, action, target string) {
-	_, _ = s.pool.Exec(ctx,
+	_, _ = s.db.Exec(ctx,
 		`insert into audit_events (tenant_id, actor_type, actor_id, action, target)
 		 values ($1,$2,$3,$4,$5)`, tenantID, actorType, actorID, action, target)
 }
@@ -523,9 +607,9 @@ func (s *Store) dek(ctx context.Context, tenantID string) ([]byte, error) {
 	s.dekMu.RUnlock()
 
 	var wrapped []byte
-	err := s.pool.QueryRow(ctx,
+	err := s.db.QueryRow(ctx,
 		`select dek_wrapped from tenants where id = $1`, tenantID).Scan(&wrapped)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, errNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -545,12 +629,48 @@ func itemAAD(tenantID, itemID string) []byte {
 	return []byte("item|" + tenantID + "|" + itemID)
 }
 
+// scopeExpr 把 devices.scopes 统一成逗号串：
+// Postgres 是 text[]，用 array_to_string；SQLite 本身就是 text。
+func (s *Store) scopeExpr(col string) string {
+	if s.dialect == dialectSQLite {
+		return col
+	}
+	return "array_to_string(" + col + ", ',')"
+}
+
+func (s *Store) scopeArg(scopes []string) any {
+	if s.dialect == dialectSQLite {
+		return strings.Join(scopes, ",")
+	}
+	return scopes
+}
+
+// parseScopes 同时接受 Postgres 数组字面量 {read:self,write:self}
+// 和 SQLite 的逗号串。空串返回 nil。
+func parseScopes(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	raw = strings.TrimPrefix(raw, "{")
+	raw = strings.TrimSuffix(raw, "}")
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.Trim(strings.TrimSpace(p), `"`)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // CreateTenant 新建一个租户（家庭成员 / 同事），返回其 handle 与首枚设备令牌。
 //
 // M2 的共享是"租户之间"的，所以必须有第二个租户可用；
 // 这一步做成命令行的显式动作，而不是自动注册。
 func (s *Store) CreateTenant(ctx context.Context, handle, deviceName string) (tenantID, token string, err error) {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return "", "", err
 	}
@@ -580,7 +700,7 @@ func (s *Store) CreateTenant(ctx context.Context, handle, deviceName string) (te
 
 // createTenantTx 在给定事务里建租户（可带初始密码）。
 // 邀请接受和命令行建号共用，避免两套逻辑漂移。
-func createTenantTx(ctx context.Context, tx pgx.Tx, kek []byte, handle, passwordHash string) (string, error) {
+func createTenantTx(ctx context.Context, tx tx, kek []byte, handle, passwordHash string) (string, error) {
 	if handle == "" {
 		return "", errors.New("store: handle is required")
 	}
@@ -619,12 +739,12 @@ func hashInviteToken(token string) string {
 // 全新部署时表是空的，UPDATE 命中 0 行，随后 Bootstrap 插入的租户 is_owner=false，
 // 结果是"没人能邀请成员、也看不到存储配置"。这里在启动时补一次，幂等。
 func (s *Store) EnsureOwner(ctx context.Context) (handle string, promoted bool, err error) {
-	err = s.pool.QueryRow(ctx, `
+	err = s.db.QueryRow(ctx, `
 		update tenants set is_owner = true
 		 where id = (select id from tenants order by created_at limit 1)
 		   and not exists (select 1 from tenants where is_owner)
 		 returning handle`).Scan(&handle)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, errNoRows) {
 		// 已经有 owner，或者一个租户都没有。
 		return "", false, nil
 	}
@@ -637,14 +757,14 @@ func (s *Store) EnsureOwner(ctx context.Context) (handle string, promoted bool, 
 // SetOwner 显式指定唯一 owner（用于移交或修复）。
 func (s *Store) SetOwner(ctx context.Context, handle string) error {
 	var exists int
-	if err := s.pool.QueryRow(ctx,
+	if err := s.db.QueryRow(ctx,
 		`select count(*) from tenants where handle = $1`, handle).Scan(&exists); err != nil {
 		return err
 	}
 	if exists == 0 {
 		return ErrNotFound
 	}
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
 	}

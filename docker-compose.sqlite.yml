@@ -1,0 +1,59 @@
+# QClip 单机 SQLite 栈：只有一个 qclip 容器，不需要 Postgres。
+#
+#   docker compose -f docker-compose.sqlite.yml up -d --build
+#   open http://127.0.0.1:8787
+#
+# 适合个人使用 / 家庭服务器。数据全部在 qclip-sqlite-data 卷里：
+#   /data/qclip.db   数据库（密文 + 元数据）
+#   /data/blobs      大对象密文
+#   /data/kek        主密钥（丢失则所有内容不可读）
+#
+# 多租户、多进程、需要 Postgres 的部署请用根目录的 docker-compose.yml。
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  qclip:
+    build:
+      context: .
+      args:
+        VERSION: ${QCLIP_VERSION:-dev}
+    image: qclip:${QCLIP_VERSION:-local}
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # 显式清空来自 .env 的 Postgres DSN：SQLite 模式不允许两者同时存在。
+      CTX_DATABASE_URL: ""
+      CTX_SQLITE_PATH: /data/qclip.db
+      CTX_ADDR: 0.0.0.0:8787
+      CTX_BLOB_DIR: /data/blobs
+      CTX_KEK_FILE: /data/kek
+      CTX_KEK_AUTOGEN: ${CTX_KEK_AUTOGEN:-1}
+      CTX_PUBLIC_URL: ${CTX_PUBLIC_URL:-http://127.0.0.1:8787}
+      CTX_TTL_HOURS: ${CTX_TTL_HOURS:-168}
+      CTX_MAX_UPLOAD_MB: ${CTX_MAX_UPLOAD_MB:-50}
+      CTX_MAX_INLINE_KB: ${CTX_MAX_INLINE_KB:-256}
+      CTX_BOOTSTRAP_HANDLE: ${CTX_BOOTSTRAP_HANDLE:-}
+      CTX_BOOTSTRAP_PASSWORD: ${CTX_BOOTSTRAP_PASSWORD:-}
+    ports:
+      - "${QCLIP_BIND:-127.0.0.1:8787}:8787"
+    volumes:
+      - qclip-sqlite-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8787/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+volumes:
+  qclip-sqlite-data:

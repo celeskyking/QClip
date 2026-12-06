@@ -18,11 +18,17 @@
     <string>0.1.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
+    <key>CtxUpdateFeedURL</key>
+    <string></string>
+    <key>CtxUpdatePublicKey</key>
+    <string></string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>QClip 需要连接你配置的服务器，并在本机 127.0.0.1 提供 MCP 桥。</string>
 </dict>
 </plist>

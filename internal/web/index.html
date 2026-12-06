@@ -7,7 +7,7 @@
 <title>QClip</title>
 <link rel="icon" href="/logo.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/logo.svg">
-<link rel="stylesheet" href="/app.css?v=3">
+<link rel="stylesheet" href="/app.css?v=4">
 </head>
 <body>
 
@@ -75,6 +75,22 @@
   </form>
 </section>
 
+<!-- ============ 设备登录确认 ============ -->
+<section id="device" class="login-wrap" hidden>
+  <div class="login-card">
+    <img class="logo" src="/logo.svg" width="44" height="44" alt="">
+    <h1>连接新设备</h1>
+    <p id="deviceIntro">确认把 QClip.app 接入这个账号。<br>设备码应该和 App 上显示的一致。</p>
+    <div class="field">
+      <label for="deviceCodeInput">设备码</label>
+      <input id="deviceCodeInput" class="device-code-input" placeholder="ABCD-EFGH" autocomplete="off" spellcheck="false" maxlength="12">
+    </div>
+    <button class="btn primary block" id="deviceApproveBtn">批准接入</button>
+    <div class="login-error" id="deviceError"></div>
+    <div class="login-hint" id="deviceHint">批准后回到 QClip.app；如果不是你发起的，直接关闭此页面。</div>
+  </div>
+</section>
+
 <!-- ============ 应用 ============ -->
 <div id="app" hidden>
   <header class="topbar">
@@ -100,6 +116,7 @@
     <nav class="rail" id="rail">
       <button data-view="timeline" class="on">时间线</button>
       <button data-view="shared">共享给我</button>
+      <button data-view="agents">接入 Agent</button>
       <button data-view="admin">管理</button>
       <button data-view="audit">审计</button>
       <div class="rail-foot" id="railFoot">
@@ -118,6 +135,6 @@
 </div>
 <div class="toast" id="toast"><span id="toastText"></span><button id="toastAction" class="hidden">撤销</button></div>
 
-<script src="/app.js?v=3" defer></script>
+<script src="/app.js?v=4" defer></script>
 </body>
 </html>

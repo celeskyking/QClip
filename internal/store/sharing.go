@@ -2,12 +2,10 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sky/cloud-clipdaboard/internal/id"
 	"github.com/sky/cloud-clipdaboard/internal/model"
@@ -21,7 +19,7 @@ func (s *Store) CreateThread(ctx context.Context, tenantID, title string) (model
 		title = "未命名调研"
 	}
 	threadID := id.New()
-	_, err := s.pool.Exec(ctx,
+	_, err := s.db.Exec(ctx,
 		`insert into threads (id, tenant_id, title) values ($1, $2, $3)`,
 		threadID, tenantID, title)
 	if err != nil {
@@ -32,7 +30,7 @@ func (s *Store) CreateThread(ctx context.Context, tenantID, title string) (model
 
 // ListThreads 返回租户自己的线程。
 func (s *Store) ListThreads(ctx context.Context, tenantID string) ([]model.Thread, error) {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		select t.id, t.title, t.summary, t.created_at, t.updated_at,
 		       (select count(*) from thread_items ti where ti.thread_id = t.id)
 		  from threads t
@@ -57,14 +55,14 @@ func (s *Store) ListThreads(ctx context.Context, tenantID string) ([]model.Threa
 // GetThread 返回线程及其条目（仅限拥有者）。
 func (s *Store) GetThread(ctx context.Context, tenantID, threadID string) (model.Thread, error) {
 	var t model.Thread
-	err := s.pool.QueryRow(ctx, `
+	err := s.db.QueryRow(ctx, `
 		select t.id, t.title, t.summary, t.created_at, t.updated_at,
 		       (select count(*) from thread_items ti where ti.thread_id = t.id)
 		  from threads t
 		 where t.id = $1 and t.tenant_id = $2 and t.deleted_at is null`,
 		threadID, tenantID).
 		Scan(&t.ID, &t.Title, &t.Summary, &t.CreatedAt, &t.UpdatedAt, &t.ItemCount)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, errNoRows) {
 		return model.Thread{}, ErrNotFound
 	}
 	if err != nil {
@@ -75,7 +73,7 @@ func (s *Store) GetThread(ctx context.Context, tenantID, threadID string) (model
 
 // ThreadItems 返回线程里的条目，按加入顺序。
 func (s *Store) ThreadItems(ctx context.Context, threadID string) ([]model.Item, error) {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		select `+itemColsQ+`
 		  from items i
 		  join thread_items ti on ti.item_id = i.id
@@ -105,14 +103,16 @@ func (s *Store) AddThreadItem(ctx context.Context, tenantID, threadID, itemID st
 	if _, err := s.GetItem(ctx, tenantID, itemID); err != nil {
 		return err
 	}
-	_, err := s.pool.Exec(ctx, `
+	// SQLite 对 "INSERT ... SELECT ... ON CONFLICT" 有解析歧义，
+	// 用标量子查询的 VALUES 形式，Postgres/SQLite 都能跑。
+	_, err := s.db.Exec(ctx, `
 		insert into thread_items (thread_id, item_id, position)
-		select $1, $2, coalesce(max(position), 0) + 1 from thread_items where thread_id = $1
+		values ($1, $2, (select coalesce(max(position), 0) + 1 from thread_items where thread_id = $1))
 		on conflict (thread_id, item_id) do nothing`, threadID, itemID)
 	if err != nil {
 		return fmt.Errorf("store: add thread item: %w", err)
 	}
-	_, _ = s.pool.Exec(ctx, `update threads set updated_at = now() where id = $1`, threadID)
+	_, _ = s.db.Exec(ctx, `update threads set updated_at = now() where id = $1`, threadID)
 	return nil
 }
 
@@ -121,7 +121,7 @@ func (s *Store) RemoveThreadItem(ctx context.Context, tenantID, threadID, itemID
 	if _, err := s.GetThread(ctx, tenantID, threadID); err != nil {
 		return err
 	}
-	tag, err := s.pool.Exec(ctx,
+	tag, err := s.db.Exec(ctx,
 		`delete from thread_items where thread_id = $1 and item_id = $2`, threadID, itemID)
 	if err != nil {
 		return fmt.Errorf("store: remove thread item: %w", err)
@@ -129,7 +129,7 @@ func (s *Store) RemoveThreadItem(ctx context.Context, tenantID, threadID, itemID
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	_, _ = s.pool.Exec(ctx, `update threads set updated_at = now() where id = $1`, threadID)
+	_, _ = s.db.Exec(ctx, `update threads set updated_at = now() where id = $1`, threadID)
 	return nil
 }
 
@@ -140,7 +140,7 @@ func (s *Store) ThreadForReader(ctx context.Context, readerTenant, threadID stri
 	}
 
 	var t model.Thread
-	err := s.pool.QueryRow(ctx, `
+	err := s.db.QueryRow(ctx, `
 		select t.id, t.title, t.summary, t.created_at, t.updated_at,
 		       (select count(*) from thread_items ti where ti.thread_id = t.id)
 		  from threads t where t.id = $1 and t.deleted_at is null`, threadID).
@@ -160,7 +160,7 @@ func (s *Store) ThreadForReader(ctx context.Context, readerTenant, threadID stri
 }
 
 func (s *Store) sharedThreadItems(ctx context.Context, readerTenant, threadID string) ([]model.Item, error) {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		select distinct `+itemColsQ+`
 		  from items i
 		  join thread_items ti on ti.item_id = i.id
@@ -224,7 +224,7 @@ func (s *Store) CreateGrant(ctx context.Context, grantorTenant string, in Create
 	}
 
 	grantID := id.New()
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return model.Grant{}, err
 	}
@@ -258,11 +258,11 @@ func (s *Store) CreateGrant(ctx context.Context, grantorTenant string, in Create
 func (s *Store) getGrant(ctx context.Context, grantorTenant, grantID string) (model.Grant, error) {
 	var (
 		g        model.Grant
-		expires  pgtype.Timestamptz
-		handle   pgtype.Text
-		resTitle pgtype.Text
+		expires  nullTime
+		handle   sql.NullString
+		resTitle sql.NullString
 	)
-	err := s.pool.QueryRow(ctx, `
+	err := s.db.QueryRow(ctx, `
 		select g.id, g.resource_type, g.resource_id, g.grantee_id, t.handle,
 		       g.mode, g.live, g.expires_at, g.created_at,
 		       coalesce(
@@ -275,7 +275,7 @@ func (s *Store) getGrant(ctx context.Context, grantorTenant, grantID string) (mo
 		grantID, grantorTenant).
 		Scan(&g.ID, &g.ResourceType, &g.ResourceID, &g.GranteeID, &handle,
 			&g.Mode, &g.Live, &expires, &g.CreatedAt, &resTitle)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, errNoRows) {
 		return model.Grant{}, ErrNotFound
 	}
 	if err != nil {
@@ -292,7 +292,7 @@ func (s *Store) getGrant(ctx context.Context, grantorTenant, grantID string) (mo
 
 // ListGrants 返回我发出去的共享。
 func (s *Store) ListGrants(ctx context.Context, grantorTenant string) ([]model.Grant, error) {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		select g.id from grants g
 		 where g.grantor_tenant = $1 and g.revoked_at is null
 		 order by g.created_at desc`, grantorTenant)
@@ -327,7 +327,7 @@ func (s *Store) ListGrants(ctx context.Context, grantorTenant string) ([]model.G
 // RevokeGrant 撤销授权。撤销后对方立刻读不到——因为读权限是每次查询现算的，
 // 不存在"已经同步过去的副本"需要清理。
 func (s *Store) RevokeGrant(ctx context.Context, grantorTenant, grantID string) error {
-	tag, err := s.pool.Exec(ctx,
+	tag, err := s.db.Exec(ctx,
 		`update grants set revoked_at = now()
 		 where id = $1 and grantor_tenant = $2 and revoked_at is null`, grantID, grantorTenant)
 	if err != nil {
@@ -341,7 +341,7 @@ func (s *Store) RevokeGrant(ctx context.Context, grantorTenant, grantID string) 
 
 // SharedWithMe 返回别人共享给我的内容。
 func (s *Store) SharedWithMe(ctx context.Context, tenantID string) ([]model.SharedResource, error) {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		select g.id, g.resource_type, g.resource_id, g.live, g.expires_at, g.created_at,
 		       coalesce(t.handle, ''),
 		       coalesce(case when g.resource_type = 'item'
@@ -364,7 +364,7 @@ func (s *Store) SharedWithMe(ctx context.Context, tenantID string) ([]model.Shar
 	for rows.Next() {
 		var (
 			r       model.SharedResource
-			expires pgtype.Timestamptz
+			expires nullTime
 		)
 		if err := rows.Scan(&r.GrantID, &r.ResourceType, &r.ResourceID, &r.Live,
 			&expires, &r.CreatedAt, &r.GrantorHandle, &r.Title, &r.ItemCount); err != nil {
@@ -382,8 +382,8 @@ func (s *Store) SharedWithMe(ctx context.Context, tenantID string) ([]model.Shar
 // TenantIDByHandle 按 handle 找租户，用于共享时定位接收者。
 func (s *Store) TenantIDByHandle(ctx context.Context, handle string) (string, error) {
 	var tenantID string
-	err := s.pool.QueryRow(ctx, `select id from tenants where handle = $1`, handle).Scan(&tenantID)
-	if errors.Is(err, pgx.ErrNoRows) {
+	err := s.db.QueryRow(ctx, `select id from tenants where handle = $1`, handle).Scan(&tenantID)
+	if errors.Is(err, errNoRows) {
 		return "", ErrNotFound
 	}
 	return tenantID, err
@@ -394,7 +394,7 @@ func (s *Store) ListAudit(ctx context.Context, tenantID string, limit int) ([]mo
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		select id, actor_type, actor_id, action, target, ts
 		  from audit_events
 		 where tenant_id = $1

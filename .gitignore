@@ -9,8 +9,15 @@ macapp/.build/
 # 本地密文与数据库备份
 data/
 backups/
+# 本地 SQLite 调试文件
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
 
 # ============ 密钥与本地配置 ============
+# 更新签名密钥对（make keys 生成）；公钥也不进仓库，构建时用环境变量注入
+keys/
 .env
 .env.local
 .env.*.local

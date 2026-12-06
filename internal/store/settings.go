@@ -5,17 +5,15 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sky/cloud-clipdaboard/internal/model"
 )
 
 // TenantSettings 返回影响"时间线遗忘"和成员管理的设置。
 func (s *Store) TenantSettings(ctx context.Context, tenantID string) (ttlHours int, isOwner bool, err error) {
-	err = s.pool.QueryRow(ctx,
+	err = s.db.QueryRow(ctx,
 		`select ttl_hours, is_owner from tenants where id = $1`, tenantID).
 		Scan(&ttlHours, &isOwner)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, errNoRows) {
 		return 0, false, ErrNotFound
 	}
 	return ttlHours, isOwner, err
@@ -32,7 +30,7 @@ func (s *Store) SetTTL(ctx context.Context, tenantID string, ttlHours int) error
 	if ttlHours > 24*90 {
 		ttlHours = 24 * 90
 	}
-	tag, err := s.pool.Exec(ctx,
+	tag, err := s.db.Exec(ctx,
 		`update tenants set ttl_hours = $1 where id = $2`, ttlHours, tenantID)
 	if err != nil {
 		return fmt.Errorf("store: set ttl: %w", err)
@@ -54,7 +52,7 @@ func (s *Store) CreateMember(ctx context.Context, handle, passwordHash string) (
 	}
 	// 回读一次，保证 created_at / is_owner / ttl 都是库里的真实值。
 	var out model.TenantSummary
-	if err := s.pool.QueryRow(ctx,
+	if err := s.db.QueryRow(ctx,
 		`select id, handle, ttl_hours, is_owner, created_at from tenants where id = $1`, tenantID).
 		Scan(&out.ID, &out.Handle, &out.TtlHours, &out.IsOwner, &out.CreatedAt); err != nil {
 		return model.TenantSummary{}, err
@@ -64,7 +62,7 @@ func (s *Store) CreateMember(ctx context.Context, handle, passwordHash string) (
 
 // ListTenants 返回全部成员，只给 owner 用。
 func (s *Store) ListTenants(ctx context.Context) ([]model.TenantSummary, error) {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		select t.id, t.handle, t.ttl_hours, t.is_owner, t.created_at,
 		       (select count(*) from items i where i.tenant_id = t.id and i.deleted_at is null)
 		  from tenants t
@@ -90,7 +88,7 @@ func (s *Store) ListTenants(ctx context.Context) ([]model.TenantSummary, error) 
 // 只暴露 handle，不暴露条目数、最后活跃等任何其他信息：
 // 共享需要知道"发给谁"，但不需要知道别人在干什么。
 func (s *Store) ShareTargets(ctx context.Context, tenantID string) ([]string, error) {
-	rows, err := s.pool.Query(ctx,
+	rows, err := s.db.Query(ctx,
 		`select handle from tenants where id <> $1 order by created_at`, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("store: share targets: %w", err)

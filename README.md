@@ -6,7 +6,9 @@
 
 手机上刷到的东西先落进这里，之后任何 agent（Claude Code、Codex、手机上的 agent）都能通过 MCP 按 id 读走，不用再复制粘贴。超过 7 天没被保留的内容自动消失，显式 promote 的才会长期留下并进入后续的索引与摘要。
 
-状态：M0–M2.5 已实现（捕获 / 时间线与遗忘 / BM25 检索 / 共享 / 邀请制登录 / 管理台 / 对象存储配置）。
+状态：M0–M2.5 已实现（捕获 / 时间线与遗忘 / BM25 检索 / 共享 / 邀请制登录 / 管理台 / 对象存储配置）；数据库支持 Postgres 与 SQLite。当前版本 **0.2.0**，变更见 [CHANGELOG.md](CHANGELOG.md)。
+
+[![CI](https://github.com/celeskyking/QClip/actions/workflows/ci.yml/badge.svg)](https://github.com/celeskyking/QClip/actions/workflows/ci.yml)
 设计文档：[docs/prd.md](docs/prd.md)、[docs/spec-v1.md](docs/spec-v1.md)、[原型](prototype/index.html)。
 
 ## 它解决什么
@@ -45,34 +47,95 @@ CTX_BOOTSTRAP_HANDLE=admin
 CTX_BOOTSTRAP_PASSWORD=<至少8位>
 ```
 
-## 快速开始
+## Docker 部署（推荐）
 
-需要 Go 1.25+、Docker（只为跑 Postgres）。
+不装 Go、不写配置，一条命令起来：
 
 ```bash
-# 1. 生成主密钥并准备配置
-cp .env.example .env
-sed -i '' "s/^CTX_KEK=.*/CTX_KEK=$(openssl rand -hex 32)/" .env   # Linux 用 sed -i
+docker compose up -d --build     # 或 make up
+open http://127.0.0.1:8787       # 首次打开创建管理员
+```
+
+- PostgreSQL 与服务端都在容器里，迁移在启动时自动执行
+- 个人使用可以改用 SQLite 单容器：`docker compose -f docker-compose.sqlite.yml up -d --build`
+- 首次启动自动生成主密钥到数据卷 `/data/kek`（丢失即无法解密，备份方式见部署文档）
+- 默认只监听 `127.0.0.1:8787`；局域网访问设 `QCLIP_BIND=0.0.0.0:8787`
+- 网页「接入 Agent」默认生成 App/CLI 本地桥配置（Agent 配置里没有 token），也可切换直连 HTTP
+- 公网部署用 `deploy/docker-compose.prod.yml`：Caddy 自动 TLS，只暴露 80/443
+
+> App 本地桥需要 macOS 版 QClip.app；CLI 桥需要在 Agent 所在机器安装 `qclip` 二进制。QClip 服务端本身仍然可以只用 Docker 跑。
+
+完整说明（主密钥、升级、备份恢复、排错）：[docs/deploy.md](docs/deploy.md)。
+
+## SQLite 单机模式（个人推荐）
+
+不需要 Postgres，一个二进制 + 一个 `.db` 文件就能跑：
+
+```bash
+make quickstart    # 生成 .env + 编译 + 启动 SQLite 服务（前台）
+# 或一条命令连 App 一起：
+APP=1 make quickstart
+```
+
+也可以分步来：
+
+```bash
+make init          # 生成 .env 和一把随机 CTX_KEK（已有则不动）
+make run-sqlite    # 数据库默认 ./data/qclip.db
+open http://127.0.0.1:8787
+```
+
+自动验证设备码登录（不需要 GUI）：
+
+```bash
+make smoke-device-login
+```
+
+或者用单容器 Docker（无 Postgres）：
+
+```bash
+docker compose -f docker-compose.sqlite.yml up -d --build
+```
+
+- 数据库路径 `CTX_SQLITE_PATH`（`make run-sqlite` 默认 `./data/qclip.db`），首次启动自动建表
+- 只支持**单实例**：不要让多个 qclip 进程同时写同一个 db 文件
+- 多租户/多人共享建议用 Postgres：SQLite 没有 Postgres RLS，只有应用层 `tenant_id` 过滤
+- 检索在 Go 内存里过滤，适合几千到几万条；更大规模用 Postgres
+- SQLite 文件本身不加密：内容字段是密文，标题/摘要/检索 token 是明文；设备丢失风险交给 FileVault/LUKS
+- 备份：停服后把 `qclip.db`、`qclip.db-wal`、`qclip.db-shm` 一起拷走
+- 与 Postgres 二选一：`CTX_DATABASE_URL` 和 `CTX_SQLITE_PATH` 不能同时设置
+
+## 本地开发
+
+需要 Go 1.25+。用 Postgres 时要 Docker；用 SQLite 时不需要。
+
+```bash
+# 1. 生成 .env 和一把随机 CTX_KEK（已有 .env 则不动）
+make init
 
 # 2. 起数据库
 make db
 
-# 3. 起服务（首次启动会打印一枚 bootstrap token，只打印这一次）
+# 3. 起服务
 make run
-#   level=WARN msg="fresh database: a bootstrap token was created ..." token=xxxxx
 
-# 4. 记下 token
-export CTX_TOKEN=xxxxx
-export CTX_URL=http://127.0.0.1:8787
+# 4. 打开网页，创建管理员账号
+open http://127.0.0.1:8787
 ```
 
-或者一条命令全上容器：`make up`（然后 `docker compose logs qclip` 找 token）。
+CLI / MCP 用设备令牌，可在网页「管理 → 设备与令牌」签发，或命令行：
+
+```bash
+make token NAME=laptop
+export CTX_TOKEN=...
+export CTX_URL=http://127.0.0.1:8787
+```
 
 ## 登录与账号
 
 Web 端**不再粘贴令牌**，改用账号密码登录：
 
-- 首次启动会自动生成一个随机密码并**只打印一次**（和 bootstrap token 一起）
+- 首次启动**不创建账号**：打开网页，第一个账号自动成为 owner（CI 可用 `CTX_BOOTSTRAP_*` 预置）
 - 改密码：`qclip passwd [--tenant HANDLE]`
 - 密码用 PBKDF2-HMAC-SHA256 / 60 万轮加盐哈希，库里只有哈希，不可逆
 - 登录成功下发 **HttpOnly + SameSite=Lax** 的会话 cookie，有效期 7 天
@@ -85,7 +148,8 @@ CLI / Mac App / MCP 仍然用 bearer token，两套凭据并存：
 | 调用方 | 凭据 |
 |---|---|
 | 浏览器 | 会话 cookie（HttpOnly，JS 读不到） |
-| CLI / App / agent | `Authorization: Bearer <device token>` |
+| CLI / App | 读写设备令牌 |
+| Agent / MCP | **只读**设备令牌（`read:self`，不能写入或再签发令牌） |
 
 **公网部署必须走 HTTPS**。cookie 的 `Secure` 标志会依据 TLS 自动加上；
 CSP 是 `default-src 'none'`，只允许同源脚本与样式（页面里没有内联代码）。
@@ -127,10 +191,12 @@ echo "https://github.com/volcengine/OpenViking" | ./bin/qclip put -kind link
 
 ```bash
 make app      # 产出 dist/QClip.app
+make dmg      # 产出可拖拽安装的 dist/QClip-<version>-<arch>.dmg
 open "dist/QClip.app"
 ```
 
-拖进 `/Applications` 即可。首次运行去 **系统设置 → 隐私与安全性 → 辅助功能** 勾上它——
+拖进 `/Applications` 即可；DMG 里带 Applications 快捷方式，适合发给别人第一次安装
+（签名/公证见 [docs/update.md](docs/update.md)）。首次运行去 **系统设置 → 隐私与安全性 → 辅助功能** 勾上它——
 没有这个权限，面板和复制都正常，只是不会自动按 ⌘V。
 
 用法三步：**⌥⌘V 唤起 → ↑↓ 选 → ↩ 直接粘进前台 App**。
@@ -170,11 +236,13 @@ open "dist/QClip.app"
 - 支持开机自动启动（`SMAppService`）
 - **热键可改**：设置里点一下录制新的组合键，立刻生效
 - **自动捕获剪贴板**：默认关；开启后本地拦截验证码、卡号、私钥、密码管理器内容
-- 菜单栏：显示面板 / 把剪贴板存入 inbox / 设置 / 辅助功能权限 / 退出
+- 菜单栏：显示面板 / 把剪贴板存入 inbox / 设置 / 辅助功能权限 / 检查更新 / 退出
+- **自动更新**：配置了更新源时，菜单里出现「检查更新」；清单用 Ed25519 验签，
+  安装包放 GitHub Release、S3 或任意静态目录都行，详见 **[docs/update.md](docs/update.md)**
 - 配置存 UserDefaults，也可用 `CTX_URL`、`CTX_TOKEN` 环境变量覆盖
 - `CTX_SHOW_ON_LAUNCH=1` 启动即展开面板，方便调试
 
-热键固定 ⌥⌘V，改的话在 `macapp/Sources/AppDelegate.swift` 里换 keyCode 与修饰键（`0x09` 是 V）。
+默认热键是 ⌥⌘V，可在 **设置 → 全局热键** 里录制新的组合键，保存后立即生效。
 
 ## 文件存储（S3 / 本地）
 
@@ -211,12 +279,12 @@ CTX_BLOB_S3_PATH_STYLE=false   # MinIO / 部分 R2 需要 true
 
 ## 检索（BM25）
 
-不做 embedding、不依赖模型或云向量桶，用 **BM25** 在 Postgres 上做关键词检索：
+不做 embedding、不依赖模型或云向量桶，用 **BM25** 做关键词检索：
 
 - **中文分词自己做**：字符 bigram（`上下文数据库` → `上下/下文/文数/数据/据库`），
   不装 zhparser/pg_jieba 扩展，`docker compose` 一层就能起
-- **召回交给 Postgres**（GIN 索引 + `to_tsvector('simple', ...)`），**打分在 Go 里算真 BM25**
-  （`idf = ln(1 + (N-df+0.5)/(df+0.5))`，k1=1.2、b=0.75），不用 `ts_rank_cd` 那种启发式
+- **召回**：Postgres 走 GIN 索引 + `to_tsvector('simple', ...)`；SQLite 在 Go 里扫描已索引条目
+- **打分在 Go 里算真 BM25**（`idf = ln(1 + (N-df+0.5)/(df+0.5))`，k1=1.2、b=0.75），不用 `ts_rank_cd` 那种启发式
 - 返回 `score` + **命中片段 snippet**，结果可解释
 - `sensitivity=no_agent`、已过期、已删除的内容不建索引也不参与检索
 - 索引异步生成，`qclip reindex` 给存量补索引；单条正文 > 1MB 只索引标题
@@ -326,12 +394,41 @@ https://<你的域名>/
 填地址和令牌即可用（只存在浏览器 localStorage）。功能：搜索、复制、保留、删除 + 撤销。
 手机上用 Safari 打开后可「添加到主屏幕」，当成轻量客户端；自动化轮询 15 秒刷新一次。
 
-## 接上 Claude Code
+## 接入 Agent（MCP）
+
+三种方式，网页左侧「接入 Agent」都能生成：
+
+**App 本地桥（macOS，推荐）**：装 QClip.app，App 自动在 `127.0.0.1:8788` 起桥。
+首次使用在 App 设置里点「浏览器登录…」，扫码或打开浏览器确认设备码；令牌存
+macOS Keychain，自动更新后仍保留。设置页会显示桥状态并支持一键复制 Agent 配置。
+Agent 配置里没有 token、没有 qclip 路径：
 
 ```bash
-./bin/qclip mcp-config          # 打印 JSON
-claude mcp add-json ctx '{"type":"http","url":"http://127.0.0.1:8787/mcp","headers":{"Authorization":"Bearer <token>"}}'
+claude mcp add --transport http qclip http://127.0.0.1:8788/mcp
 ```
+
+**CLI 桥（跨平台）**：Agent 配置里只有 `qclip mcp serve`，token 存在本机
+配置文件（0600），一次登录后所有 Agent 共用：
+
+```bash
+qclip mcp login --url https://clip.example.com --token <只读令牌>
+claude mcp add qclip -- qclip mcp serve
+qclip mcp status
+```
+
+**直连 HTTP（高级）**：每个 Agent 单独签发一枚只读 token，配置里会带
+`Authorization: Bearer ...`。适合不能启动本地进程的 Web 类客户端。
+
+```bash
+qclip token laptop --read-only
+qclip mcp-config
+```
+
+> 网页无法读取你电脑上的文件；卡片上的「服务器已检测」只代表 QClip
+> **服务器本机**装了对应 CLI。App 本地桥看 App 是否在运行；CLI 桥看
+> `qclip mcp status`。
+
+各客户端的位置、格式与排错见 [docs/agent-setup.md](docs/agent-setup.md)。
 
 然后直接说人话：
 
@@ -345,7 +442,7 @@ agent 会先调 `recent` 拿索引卡，再用 `get` 读正文。这条路径刻
 |---|---|
 | `recent` | 最近捕获的索引卡（无正文） |
 | `get` | 按 id 读内容，单次最多 8KB，超出给 cursor |
-| `search` | 标题 / URL 关键词检索（语义检索在 M2） |
+| `search` | BM25 检索标题与正文 |
 | `materialize` | 取一个 5 分钟有效的下载链接 |
 | `mark_seen` | 标记已读，只影响 `already_read` |
 
@@ -377,13 +474,18 @@ agent 会先调 `recent` 拿索引卡，再用 `get` 读正文。这条路径刻
 
 ```
 cmd/qclip          唯一入口：一个二进制同时是服务端和客户端
+cmd/qclip-release  发布工具：生成密钥、签名更新清单
 internal/server    服务端子命令（serve / token / owner / passwd / tenant / reindex / sweep）
 internal/cli       客户端子命令（put / recent / get / pull / copy / thread / share / mcp-config）
+internal/agent     Agent 接入配置生成（Claude / Codex / Trae / DSH / Pi 等）
+internal/mcpbridge 本地 MCP 桥
 internal/envelope  三层信封加密
-internal/store     唯一接触 Postgres 的层；所有查询强制 tenant_id
+internal/store     唯一接触数据库的层（Postgres / SQLite）；所有查询强制 tenant_id
 internal/httpapi   REST 门面
+internal/web       内嵌 Web UI
 internal/mcp       手写 JSON-RPC，兼容 2025-03 至 2026-07 的协议版本
 internal/blob      密文存储（本地目录 / S3，可运行时切换）
+internal/release   更新清单格式、Ed25519 签名与校验
 internal/sign      短时下载链接
 internal/tokenize  中英混排分词（BM25 用）
 internal/summarize 抽取式摘要
@@ -405,26 +507,65 @@ internal/version   唯一版本号
 - [ADR-002（暂缓）：向量索引放在哪](docs/adr-002-vector-index.md)
 - [ADR-003（暂缓）：大文件的向量化策略](docs/adr-003-large-file-indexing.md)
 - [ADR-004：检索改用 BM25，不上向量](docs/adr-004-bm25-search.md) —— 当前生效方案
+- [ADR-005：S3 静态加密的边界与落地](docs/adr-005-s3-encryption.md) —— 为什么 SSE 不等于"桶里看不到明文"，以及客户端密封 + SSE-KMS 的方案
 
 ## 公网部署
 
-见 [docs/deploy.md](docs/deploy.md)：Caddy 自动 TLS + 只暴露 80/443 + 备份清单。
-两个文件在 `deploy/` 下，`docker compose -f deploy/docker-compose.prod.yml up -d` 即可。
+见 [docs/deploy.md](docs/deploy.md)：Caddy 自动 TLS + 只暴露 80/443 + 主密钥与备份清单。
 
-## 已知边界（M0）
+```bash
+cp deploy/.env.example deploy/.env   # 填域名、ACME 邮箱、数据库密码
+make prod-up                         # 或 docker compose -f deploy/docker-compose.prod.yml up -d --build
+```
+
+## 发布与版本
+
+版本号只在 `internal/version/version.go` 里改，App 与服务端共用。发版时两者一起构建、一起上传：
+
+```bash
+make check
+make release-github ARGS='--notes-file docs/releases/0.2.0.md'
+```
+
+一次发布包含：
+
+- `QClip-<version>-<arch>.dmg`：首次安装
+- `QClip-<version>-<arch>.zip` + `latest.json`：自动更新
+- `qclip-<version>-linux-amd64.tar.gz` / `qclip-<version>-linux-arm64.tar.gz`：服务端
+- `SHA256SUMS`，以及 CI 推送的 `ghcr.io/celeskyking/qclip:<version>` 多架构镜像
+
+发布说明放 `docs/releases/<version>.md`，历史变更记在 [CHANGELOG.md](CHANGELOG.md)；
+发版流程、密钥、公证细节见 [docs/update.md](docs/update.md)。
+
+## 已知边界
 
 - 单租户：`tenant_id` 已经在所有表和查询里，但 RLS 与跨租户负例测试在 M1。
-- 检索是 `title` / `source_url` 的 ILIKE，不是语义检索。
-- 没有 Web UI，没有 iOS App（只有快捷指令）。
-- Mac App 没有设置界面以外的 UI：不能改热键、不能看历史详情、不能 pin。
+- 还没有 iOS App（目前走快捷指令 / 分享扩展路线）。
+- Mac App 是菜单栏单窗口形态，没有独立的历史管理界面。
 - 没有限流；对外暴露前必须加。
 - TTL 清理是每小时一次的全表扫描（有索引），量大了要改成队列。
 
 ## 测试
 
 ```bash
-make test    # 单元测试；自动准备独立的 ctx_test 库
+make test           # 默认用 SQLite 临时库，零依赖
+make test-postgres  # 显式跑 Postgres 版（自动准备 ctx_test 库）
 make vet
+make check          # 本地跑一遍 CI：gofmt + vet + go test + 验签自检 + 脚本语法
 ```
 
-> 测试**只用 `ctx_test` 库**，不会碰主库。涉及数据库的测试会在结束后清掉自己创建的账号。
+> 默认测试不会碰任何 Postgres；涉及数据库的测试用每个测试自己的临时 SQLite 文件，
+> 或 `ctx_test` 库，结束后清掉自己创建的账号。
+
+GitHub Actions：
+
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：push / PR 时跑 `gofmt`、`go vet`、
+  全量 `go test`（带 Postgres service）+ SQLite 后端复跑，并在 macOS 上交叉验签、构建 App + DMG、
+  检查 DMG 内容和代码签名，产物作为 workflow artifact 上传（ad-hoc 签名，只做冒烟）。
+- [`.github/workflows/release.yml`](.github/workflows/release.yml)：推 `v*` tag 时先跑一遍
+  Go 测试（`verify` job），通过后再签名发布；流程和密钥配置见 [docs/update.md](docs/update.md)。
+- [`.github/dependabot.yml`](.github/dependabot.yml)：每周检查 Go 模块和 GitHub Actions 更新。
+
+建议在仓库 Settings → Branches 里给 `main` 开分支保护，把 CI 的
+`Go tests (linux)` 和 `macOS app + DMG` 设为 required checks；这样 PR 合不进来坏代码，
+tag 发版前也有一道 `verify` 兜底。

@@ -18,10 +18,13 @@ create table if not exists devices (
   name         text not null,
   platform     text not null,
   token_hash   text not null unique,
+  scopes       text[] not null default array['read:self','write:self'],
   created_at   timestamptz not null default now(),
   last_seen_at timestamptz,
   revoked_at   timestamptz
 );
+-- 老库升级：已有设备保持原来的完整权限，新签发的 agent token 才会显式只读。
+alter table devices add column if not exists scopes text[] not null default array['read:self','write:self'];
 create index if not exists devices_tenant_idx on devices (tenant_id);
 
 create table if not exists blobs (
@@ -152,6 +155,22 @@ create table if not exists sessions (
   revoked_at   timestamptz
 );
 create index if not exists sessions_tenant_idx on sessions (tenant_id, expires_at desc);
+
+-- ========== 设备码登录（QClip.app 浏览器授权） ==========
+create table if not exists device_grants (
+  id               text primary key,
+  device_code_hash text not null unique,
+  user_code        text not null unique,
+  name             text not null default '',
+  platform         text not null default '',
+  tenant_id        text references tenants(id) on delete cascade,
+  created_at       timestamptz not null default now(),
+  expires_at       timestamptz not null,
+  approved_at      timestamptz,
+  consumed_at      timestamptz
+);
+create index if not exists device_grants_user_code_idx on device_grants (user_code);
+create index if not exists device_grants_expires_idx on device_grants (expires_at);
 
 -- ========== 时间线与成员 ==========
 

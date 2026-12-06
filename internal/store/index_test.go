@@ -108,7 +108,7 @@ func TestSearchExcludesNoAgentAndExpired(t *testing.T) {
 		in.Sensitivity = string(model.SensitivityNoAgent)
 	})
 	expired := putTextItem(t, st, tenantID, "过期内容", "过期的话题也要被排除")
-	_, _ = st.pool.Exec(ctx, `update items set expires_at = now() - interval '1 hour' where id = $1`, expired)
+	_, _ = st.db.Exec(ctx, `update items set expires_at = $1 where id = $2`, time.Now().Add(-time.Hour), expired)
 
 	for _, id := range []string{hidden, expired} {
 		if err := st.IndexItem(ctx, tenantID, id); err != nil {

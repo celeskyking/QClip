@@ -113,6 +113,8 @@ func (s *Server) Handler() http.Handler {
 	s.registerInviteRoutes(mux)
 	s.registerStorageRoutes(mux)
 	s.registerSetupRoutes(mux)
+	s.registerAgentRoutes(mux)
+	s.registerDeviceRoutes(mux)
 
 	return s.withCommon(s.withLogging(mux))
 }
@@ -142,6 +144,13 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.Handler {
 			}
 		}
 
+		// 只读令牌（MCP / agent 专用）只能读。除 GET/HEAD/OPTIONS 外一律要求
+		// write:self；/mcp 是 POST 但只暴露只读工具，单独放行。
+		if !readOnlyRequest(r) && !res.principal.CanWrite() {
+			s.writeError(w, http.StatusForbidden, "read-only token: write scope required")
+			return
+		}
+
 		via := "token"
 		if res.viaCookie {
 			via = "session"
@@ -155,6 +164,20 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.Handler {
 func principalOf(r *http.Request) model.Principal {
 	p, _ := r.Context().Value(ctxPrincipal{}).(model.Principal)
 	return p
+}
+
+// readOnlyRequest 判断一个需要认证的请求是否只读。
+// /mcp 虽然是 POST，但暴露的工具全是只读的，不能让 agent 令牌在这里被拒。
+func readOnlyRequest(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	switch r.URL.Path {
+	case "/mcp", "/v1/auth/logout":
+		return true
+	}
+	return false
 }
 
 func (s *Server) withCommon(next http.Handler) http.Handler {
@@ -208,7 +231,9 @@ func (s *Server) withLogging(next http.Handler) http.Handler {
 // 免得把 /v1/xxx 打错的情况变成一个 200 的 HTML。
 func (s *Server) handleWebApp(w http.ResponseWriter, r *http.Request) {
 	// 邀请链接直接指向 /invite/<token>，同样交给前端渲染接受页。
-	if r.URL.Path != "/" && !strings.HasPrefix(r.URL.Path, "/invite/") {
+	if r.URL.Path != "/" &&
+		!strings.HasPrefix(r.URL.Path, "/invite/") &&
+		r.URL.Path != "/device" && r.URL.Path != "/device/" {
 		http.NotFound(w, r)
 		return
 	}

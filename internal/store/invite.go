@@ -6,9 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
-
 	"github.com/sky/cloud-clipdaboard/internal/id"
 	"github.com/sky/cloud-clipdaboard/internal/model"
 )
@@ -31,7 +28,7 @@ func (s *Store) CreateInvite(ctx context.Context, inviterTenant, note string, tt
 		CreatedAt: time.Now(),
 		ExpiresAt: expires,
 	}
-	_, err = s.pool.Exec(ctx, `
+	_, err = s.db.Exec(ctx, `
 		insert into invites (id, token_hash, inviter_tenant, note, expires_at)
 		values ($1, $2, $3, $4, $5)`,
 		invite.ID, hashInviteToken(token), inviterTenant, note, expires)
@@ -43,7 +40,7 @@ func (s *Store) CreateInvite(ctx context.Context, inviterTenant, note string, tt
 
 // ListInvites 列出我发出的邀请（含已用/已过期，便于核对）。
 func (s *Store) ListInvites(ctx context.Context, inviterTenant string) ([]model.Invite, error) {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		select id, note, created_at, expires_at, accepted_at, revoked_at
 		  from invites
 		 where inviter_tenant = $1
@@ -58,8 +55,8 @@ func (s *Store) ListInvites(ctx context.Context, inviterTenant string) ([]model.
 	for rows.Next() {
 		var (
 			inv      model.Invite
-			accepted pgtype.Timestamptz
-			revoked  pgtype.Timestamptz
+			accepted nullTime
+			revoked  nullTime
 		)
 		if err := rows.Scan(&inv.ID, &inv.Note, &inv.CreatedAt, &inv.ExpiresAt, &accepted, &revoked); err != nil {
 			return nil, err
@@ -79,7 +76,7 @@ func (s *Store) ListInvites(ctx context.Context, inviterTenant string) ([]model.
 
 // RevokeInvite 撤销一枚还没被接受的邀请。
 func (s *Store) RevokeInvite(ctx context.Context, inviterTenant, inviteID string) error {
-	tag, err := s.pool.Exec(ctx, `
+	tag, err := s.db.Exec(ctx, `
 		update invites set revoked_at = now()
 		 where id = $1 and inviter_tenant = $2 and revoked_at is null and accepted_at is null`,
 		inviteID, inviterTenant)
@@ -95,13 +92,13 @@ func (s *Store) RevokeInvite(ctx context.Context, inviterTenant, inviteID string
 // InvitePreview 给接受页看：邀请人是谁、什么时候过期。
 // 只返回非敏感信息——链接本身就是凭据。
 func (s *Store) InvitePreview(ctx context.Context, token string) (inviterHandle string, expires time.Time, err error) {
-	err = s.pool.QueryRow(ctx, `
+	err = s.db.QueryRow(ctx, `
 		select t.handle, i.expires_at
 		  from invites i join tenants t on t.id = i.inviter_tenant
 		 where i.token_hash = $1 and i.accepted_at is null and i.revoked_at is null
 		   and i.expires_at > now()`, hashInviteToken(token)).
 		Scan(&inviterHandle, &expires)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, errNoRows) {
 		return "", time.Time{}, ErrNotFound
 	}
 	return inviterHandle, expires, err
@@ -111,7 +108,7 @@ func (s *Store) InvitePreview(ctx context.Context, token string) (inviterHandle 
 //
 // 整个动作在一个事务里：先锁定邀请行再建账号，避免同一条链接被并发接受两次。
 func (s *Store) AcceptInvite(ctx context.Context, token, handle, passwordHash string) (string, error) {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -123,7 +120,7 @@ func (s *Store) AcceptInvite(ctx context.Context, token, handle, passwordHash st
 		 where token_hash = $1 and accepted_at is null and revoked_at is null and expires_at > now()
 		 returning id, inviter_tenant`, hashInviteToken(token)).
 		Scan(&inviteID, &inviterTenant)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, errNoRows) {
 		return "", ErrNotFound
 	}
 	if err != nil {

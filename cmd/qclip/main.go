@@ -22,7 +22,7 @@ const usage = `qclip — 跨设备粘贴板 + MCP 上下文入口
 
 服务端:
   qclip serve                        启动 HTTP 服务
-  qclip token NAME [--tenant HANDLE] 签发设备令牌
+  qclip token NAME [--tenant HANDLE] [--read-only] 签发设备令牌
   qclip owner HANDLE                 指定唯一 owner（管理员）
   qclip passwd [--tenant HANDLE]     设置登录密码
   qclip tenant create HANDLE         创建成员账号（随机初始密码）
@@ -39,14 +39,20 @@ const usage = `qclip — 跨设备粘贴板 + MCP 上下文入口
   qclip delete ID                    删除
   qclip thread ...                   线程管理
   qclip share / unshare / shared     共享管理
-  qclip mcp-config                   打印 MCP 客户端配置
+  qclip mcp serve                    本地 stdio 桥（Agent 启动它，配置里无 token）
+  qclip mcp listen [--addr H:P]      本地 HTTP 桥（QClip.app 内置使用）
+  qclip mcp login [--url U] [--token T]  保存本地桥配置
+  qclip mcp status | logout          查看 / 删除本地桥配置
+  qclip mcp-config                   打印直连 HTTP 的 MCP 配置
 
 其他:
   qclip version
 
 服务端环境变量:
   CTX_DATABASE_URL   postgres DSN（必需）
-  CTX_KEK            32 字节主密钥，hex 或 base64（必需）
+  CTX_KEK            32 字节主密钥，hex 或 base64（与 CTX_KEK_FILE 二选一）
+  CTX_KEK_FILE       主密钥文件路径（CTX_KEK 为空时读取）
+  CTX_KEK_AUTOGEN    首次启动时自动生成 CTX_KEK_FILE（1/true）
   CTX_ADDR           监听地址，默认 127.0.0.1:8787
   CTX_BLOB_DIR       本地密文目录
   CTX_PUBLIC_URL     对外地址（拼签名链接）
@@ -54,7 +60,8 @@ const usage = `qclip — 跨设备粘贴板 + MCP 上下文入口
 
 客户端环境变量:
   CTX_URL            服务端地址，默认 http://127.0.0.1:8787
-  CTX_TOKEN          bearer token
+  CTX_TOKEN          bearer token（qclip mcp login 之后可省略）
+  CTX_CONFIG         本地桥配置路径覆盖
 
 数据库里的账号、令牌、存储等配置优先于环境变量；初始化请打开网页。
 `

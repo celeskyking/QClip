@@ -53,13 +53,208 @@ final class CtxClient {
     var token: String {
         get {
             if let env = ProcessInfo.processInfo.environment["CTX_TOKEN"], !env.isEmpty { return env }
-            return UserDefaults.standard.string(forKey: "ctx.token") ?? ""
+            if let stored = Keychain.read() { return stored }
+            // 从旧版本迁移：以前 token 存在 UserDefaults。
+            if let legacy = UserDefaults.standard.string(forKey: "ctx.token"), !legacy.isEmpty {
+                if Keychain.write(legacy) {
+                    UserDefaults.standard.removeObject(forKey: "ctx.token")
+                }
+                return legacy
+            }
+            return ""
         }
-        set { UserDefaults.standard.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "ctx.token") }
+        set {
+            let value = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            UserDefaults.standard.removeObject(forKey: "ctx.token")
+            if value.isEmpty {
+                Keychain.delete()
+            } else if !Keychain.write(value) {
+                // Keychain 在极少数企业策略/签名异常下会写失败；宁可退回
+                // UserDefaults 也不要把用户锁在"配置不保存"的状态里。
+                FileLog.write("keychain: write failed, falling back to UserDefaults")
+                UserDefaults.standard.set(value, forKey: "ctx.token")
+            }
+        }
     }
 
     var isConfigured: Bool {
         !token.isEmpty && URL(string: baseURL) != nil
+    }
+
+    // MARK: - 本地桥令牌
+
+    struct IssuedBridgeToken {
+        let token: String
+        let deviceID: String
+    }
+
+    /// 为本地桥签一枚只读设备令牌。App 自己的 token 需要写权限；
+    /// 如果它本身就是只读的，调用方会退回使用 App token。
+    func createReadOnlyToken(
+        name: String,
+        platform: String,
+        completion: @escaping (Result<IssuedBridgeToken, Error>) -> Void
+    ) {
+        send("POST", path: "/v1/devices", body: [
+            "name": name,
+            "platform": platform,
+            "read_only": true,
+        ]) { result in
+            switch result {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success(let data):
+                struct Device: Decodable { let id: String }
+                struct Resp: Decodable {
+                    let token: String
+                    let device: Device
+                }
+                do {
+                    let r = try JSONDecoder().decode(Resp.self, from: data)
+                    completion(.success(IssuedBridgeToken(token: r.token, deviceID: r.device.id)))
+                } catch {
+                    completion(.failure(CtxError.decode(error.localizedDescription)))
+                }
+            }
+        }
+    }
+
+    /// 撤销上一次本地桥的令牌（best effort）。
+    func revokeDevice(_ id: String) {
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        send("DELETE", path: "/v1/devices/" + encoded) { _ in }
+    }
+
+    // MARK: - 设备码登录（浏览器批准）
+
+    struct DeviceStart {
+        let deviceCode: String
+        let userCode: String
+        let verificationURI: String
+        let interval: Int
+        let expiresIn: Int
+    }
+
+    struct DeviceTokenResult {
+        let token: String
+        let handle: String
+    }
+
+    enum DevicePoll {
+        case pending
+        case approved(DeviceTokenResult)
+    }
+
+    /// 开始一次设备登录。不需要现有 token；用户会在浏览器里批准。
+    func startDeviceLogin(
+        name: String,
+        platform: String,
+        baseURL: String? = nil,
+        completion: @escaping (Result<DeviceStart, Error>) -> Void
+    ) {
+        postUnauthenticated("/v1/device/start", body: ["name": name, "platform": platform], baseURL: baseURL) { result in
+            switch result {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success(let (status, data)):
+                guard status == 201 || status == 200 else {
+                    completion(.failure(CtxError.http(status, String(decoding: data, as: UTF8.self))))
+                    return
+                }
+                struct Resp: Decodable {
+                    let device_code: String
+                    let user_code: String
+                    let verification_uri: String
+                    let interval: Int
+                    let expires_in: Int
+                }
+                do {
+                    let r = try JSONDecoder().decode(Resp.self, from: data)
+                    completion(.success(DeviceStart(
+                        deviceCode: r.device_code,
+                        userCode: r.user_code,
+                        verificationURI: r.verification_uri,
+                        interval: max(2, r.interval),
+                        expiresIn: r.expires_in
+                    )))
+                } catch {
+                    completion(.failure(CtxError.decode(error.localizedDescription)))
+                }
+            }
+        }
+    }
+
+    /// 轮询设备码是否已被批准。400 + authorization_pending 视为"还没批"。
+    func pollDeviceLogin(
+        deviceCode: String,
+        baseURL: String? = nil,
+        completion: @escaping (Result<DevicePoll, Error>) -> Void
+    ) {
+        postUnauthenticated("/v1/device/token", body: ["device_code": deviceCode], baseURL: baseURL) { result in
+            switch result {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success(let (status, data)):
+                if status == 200 {
+                    struct Resp: Decodable {
+                        let token: String
+                        let handle: String
+                    }
+                    do {
+                        let r = try JSONDecoder().decode(Resp.self, from: data)
+                        completion(.success(.approved(DeviceTokenResult(token: r.token, handle: r.handle))))
+                    } catch {
+                        completion(.failure(CtxError.decode(error.localizedDescription)))
+                    }
+                    return
+                }
+                var message: String?
+                if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let err = obj["error"] as? String {
+                    message = err
+                }
+                if status == 400 && message == "authorization_pending" {
+                    completion(.success(.pending))
+                    return
+                }
+                let text: String
+                switch message {
+                case "expired_token": text = "设备码已过期，请重新发起登录"
+                case "invalid_grant": text = "设备码无效或已经使用过"
+                default: text = message ?? "HTTP \(status)"
+                }
+                completion(.failure(CtxError.badConfig(text)))
+            }
+        }
+    }
+
+    /// 不带 Authorization 头的请求，只用于设备登录的两个公开端点。
+    private func postUnauthenticated(
+        _ path: String,
+        body: [String: Any],
+        baseURL: String? = nil,
+        completion: @escaping (Result<(Int, Data), Error>) -> Void
+    ) {
+        let base = (baseURL ?? self.baseURL).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: base + path) else {
+            completion(.failure(CtxError.badConfig("服务器地址不合法：\(base)")))
+            return
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        session.dataTask(with: req) { data, response, error in
+            if let error {
+                completion(.failure(error))
+                return
+            }
+            guard let http = response as? HTTPURLResponse else {
+                completion(.failure(CtxError.http(0, "空响应")))
+                return
+            }
+            completion(.success((http.statusCode, data ?? Data())))
+        }.resume()
     }
 
     // MARK: - 通用请求

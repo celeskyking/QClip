@@ -5,26 +5,86 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"net/url"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sky/cloud-clipdaboard/internal/blob"
 	"github.com/sky/cloud-clipdaboard/internal/envelope"
 	"github.com/sky/cloud-clipdaboard/internal/id"
 )
 
-// 这组测试需要一个真实 Postgres：
+// 默认用 SQLite 跑（零依赖、每个测试一个临时文件）；
+// 设置 CTX_TEST_DSN 时改用真实 Postgres：
 //
 //	CTX_TEST_DSN="postgres://ctx:ctx-dev-only@127.0.0.1:5433/ctx?sslmode=disable" go test ./internal/store
 //
-// 没有 DSN 时跳过，而不是假装通过——隔离这种东西"没测到"和"测过了"必须能区分。
+// SQLite 是个人使用的默认后端，所以不能只测 Postgres。
+
+// newIsolatedStore 给需要"空库"的测试用：
+// SQLite 每个测试一个临时文件；Postgres 建一个临时 database，测完删掉。
+func newIsolatedStore(t *testing.T) *Store {
+	t.Helper()
+	dsn := os.Getenv("CTX_TEST_DSN")
+	if dsn == "" {
+		st, _ := newTestStore(t)
+		return st
+	}
+
+	ctx := context.Background()
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbName := "qclip_test_" + strings.ToLower(randHex(4))
+	admin, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `create database `+dbName); err != nil {
+		admin.Close()
+		t.Skipf("cannot create temp database: %v", err)
+	}
+	admin.Close()
+	t.Cleanup(func() {
+		clean, err := pgxpool.New(context.Background(), dsn)
+		if err != nil {
+			return
+		}
+		defer clean.Close()
+		_, _ = clean.Exec(context.Background(), `drop database if exists `+dbName)
+	})
+
+	u.Path = "/" + dbName
+	kek, err := envelope.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blobs, err := blob.NewLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(ctx, u.String(), kek, blobs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
 
 func newTestStore(t *testing.T) (*Store, func()) {
 	t.Helper()
 	dsn := os.Getenv("CTX_TEST_DSN")
 	if dsn == "" {
-		t.Skip("CTX_TEST_DSN not set; skipping database-backed tests")
+		dsn = "sqlite://" + filepath.Join(t.TempDir(), "qclip-test.db")
 	}
 	kek, err := envelope.NewKey()
 	if err != nil {
@@ -58,7 +118,7 @@ func newTenant(t *testing.T, st *Store) (tenantID, handle string) {
 	}
 	t.Cleanup(func() {
 		// 级联删除该租户的全部数据。
-		_, _ = st.pool.Exec(context.Background(), `delete from tenants where id = $1`, tenantID)
+		_, _ = st.db.Exec(context.Background(), `delete from tenants where id = $1`, tenantID)
 	})
 	return tenantID, handle
 }

@@ -93,11 +93,20 @@ type Principal struct {
 	Scopes    []string
 }
 
-// CanRead 判断这个凭据是否允许读内容。M0 只有一个只读 scope，
-// 但把判断集中在这里，后面加写权限时不用满仓库改。
+// CanRead 判断这个凭据是否允许读内容。
 func (p Principal) CanRead() bool {
+	return p.hasScope("read:self")
+}
+
+// CanWrite 判断这个凭据是否允许写入。
+// Agent / MCP 专用令牌只发 read:self，因此不能建条目、删条目或再签发令牌。
+func (p Principal) CanWrite() bool {
+	return p.hasScope("write:self")
+}
+
+func (p Principal) hasScope(want string) bool {
 	for _, s := range p.Scopes {
-		if s == "read:self" {
+		if s == want {
 			return true
 		}
 	}
@@ -173,6 +182,7 @@ type Device struct {
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`
 	Platform   string     `json:"platform"`
+	Scopes     []string   `json:"scopes"`
 	CreatedAt  time.Time  `json:"created_at"`
 	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
 	RevokedAt  *time.Time `json:"revoked_at,omitempty"`

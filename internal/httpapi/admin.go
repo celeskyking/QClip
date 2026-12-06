@@ -60,6 +60,7 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name     string `json:"name"`
 		Platform string `json:"platform"`
+		ReadOnly bool   `json:"read_only"`
 	}
 	if err := decodeJSON(w, r, &req, 64<<10); err != nil {
 		s.writeError(w, http.StatusBadRequest, err.Error())
@@ -77,7 +78,11 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 		name = name[:60]
 	}
 
-	device, token, err := s.store.CreateDeviceNamed(r.Context(), p.TenantID, name, platform)
+	var scopes []string
+	if req.ReadOnly {
+		scopes = []string{"read:self"}
+	}
+	device, token, err := s.store.CreateDeviceNamedScoped(r.Context(), p.TenantID, name, platform, scopes)
 	if err != nil {
 		s.logError("create device", err)
 		s.writeError(w, http.StatusInternalServerError, "cannot create device")

@@ -63,6 +63,8 @@ func Run(args []string) error {
 		return cmdUnshare(rest)
 	case "shared":
 		return cmdShared(rest)
+	case "mcp":
+		return cmdMCP(rest)
 	case "mcp-config":
 		return cmdMCPConfig(rest)
 	case "version":
@@ -90,11 +92,16 @@ usage:
   qclip share <item|thread> ID --to HANDLE [--live]   share read-only
   qclip unshare GRANT_ID         revoke a share
   qclip shared                   list what others shared with me
-  qclip mcp-config               print the MCP client config snippet
+  qclip mcp serve                run the local stdio MCP bridge (agents spawn this)
+  qclip mcp listen [--addr H:P]  run a loopback HTTP MCP bridge (QClip.app uses this)
+  qclip mcp login [--url U] [--token T]   save local bridge config
+  qclip mcp status | logout      inspect / remove the local bridge config
+  qclip mcp-config               print a direct HTTP MCP config snippet
 
 environment:
   CTX_URL    server base URL (default http://127.0.0.1:8787)
-  CTX_TOKEN  bearer token (required)
+  CTX_TOKEN  bearer token (required unless qclip mcp login was used)
+  CTX_CONFIG local bridge config path override
 
 put flags:
   -title TEXT        display title
@@ -550,20 +557,18 @@ func cmdMCPConfig(args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg := map[string]any{
-		"mcpServers": map[string]any{
-			"ctx": map[string]any{
-				"type": "http",
-				"url":  c.base + "/mcp",
-				"headers": map[string]string{
-					"Authorization": "Bearer " + c.token,
-				},
-			},
+	server := map[string]any{
+		"type": "http",
+		"url":  c.base + "/mcp",
+		"headers": map[string]string{
+			"Authorization": "Bearer " + c.token,
 		},
 	}
+	cfg := map[string]any{"mcpServers": map[string]any{"qclip": server}}
 	b, _ := json.MarshalIndent(cfg, "", "  ")
+	sb, _ := json.Marshal(server)
 	fmt.Println(string(b))
-	fmt.Fprintf(os.Stderr, "\n# Claude Code:\n#   claude mcp add-json qclip '%s'\n", strings.ReplaceAll(string(b), "\n", ""))
+	fmt.Fprintf(os.Stderr, "\n# Claude Code:\n#   claude mcp add-json qclip '%s'\n# 其他客户端见 docs/agent-setup.md，或网页「接入 Agent」。\n", sb)
 	return nil
 }
 

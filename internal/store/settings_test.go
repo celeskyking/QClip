@@ -90,7 +90,7 @@ func TestCreateMemberSetsPassword(t *testing.T) {
 	}
 
 	t.Cleanup(func() {
-		_, _ = st.pool.Exec(context.Background(), `delete from tenants where id = $1`, tenantID)
+		_, _ = st.db.Exec(context.Background(), `delete from tenants where id = $1`, tenantID)
 	})
 }
 

@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sky/cloud-clipdaboard/internal/envelope"
 	"github.com/sky/cloud-clipdaboard/internal/model"
 )
@@ -21,7 +19,7 @@ import (
 // 快照式授权只认 grant_items 里固化下来的条目，实时授权看线程当前成员。
 func (s *Store) canReadItem(ctx context.Context, readerTenant, itemID string) bool {
 	var ok bool
-	err := s.pool.QueryRow(ctx, `
+	err := s.db.QueryRow(ctx, `
 		select exists(
 			select 1 from items i
 			 where i.id = $2 and i.tenant_id = $1 and i.deleted_at is null
@@ -49,7 +47,7 @@ func (s *Store) canReadItem(ctx context.Context, readerTenant, itemID string) bo
 
 func (s *Store) canReadThread(ctx context.Context, readerTenant, threadID string) bool {
 	var ok bool
-	err := s.pool.QueryRow(ctx, `
+	err := s.db.QueryRow(ctx, `
 		select exists(select 1 from threads t
 		               where t.id = $2 and t.tenant_id = $1 and t.deleted_at is null)
 		    or exists(select 1 from grants g
@@ -80,7 +78,7 @@ func (s *Store) ItemFor(ctx context.Context, readerTenant, itemID string) (model
 	}
 
 	// 跨租户读取：只能按 id 直查。这一步的安全性完全由上面的 canReadItem 保证。
-	it, err = scanItem(s.pool.QueryRow(ctx,
+	it, err = scanItem(s.db.QueryRow(ctx,
 		`select `+itemCols+` from items where id = $1 and deleted_at is null`, itemID))
 	if err != nil {
 		return model.Item{}, false, ErrNotFound
@@ -136,8 +134,8 @@ func (s *Store) decryptItem(ctx context.Context, it model.Item) ([]byte, error) 
 // TenantHandle 返回租户的 handle，用于展示"谁共享给我的"。
 func (s *Store) TenantHandle(ctx context.Context, tenantID string) (string, error) {
 	var handle string
-	err := s.pool.QueryRow(ctx, `select handle from tenants where id = $1`, tenantID).Scan(&handle)
-	if errors.Is(err, pgx.ErrNoRows) {
+	err := s.db.QueryRow(ctx, `select handle from tenants where id = $1`, tenantID).Scan(&handle)
+	if errors.Is(err, errNoRows) {
 		return "", ErrNotFound
 	}
 	return handle, err

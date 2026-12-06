@@ -34,7 +34,7 @@ import (
 )
 
 // Version 是服务端版本号（与服务端 HTTP 的 version 字段一致）。
-const Version = version.Version
+var Version = version.Version
 
 // Run 执行服务端子命令。参数是 os.Args[1:] 去掉子命令后的剩余部分。
 func Run(args []string) error {
@@ -72,7 +72,7 @@ const usage = `qclip — QClip server
 
 usage:
   qclip [serve]      start the HTTP server
-  qclip token NAME [--tenant HANDLE]   issue a new device token
+  qclip token NAME [--tenant HANDLE] [--read-only]   issue a device token (agent tokens should use --read-only)
   qclip owner HANDLE   make HANDLE the sole owner (admin) of this instance
   qclip passwd [--tenant HANDLE]    set the login password for an account
   qclip tenant create HANDLE   create another tenant (for family / team sharing)
@@ -82,7 +82,9 @@ usage:
 
 environment:
   CTX_DATABASE_URL   postgres DSN (required)
-  CTX_KEK            32-byte master key, hex or base64 (required)
+  CTX_KEK            32-byte master key, hex or base64 (required unless CTX_KEK_FILE is set)
+  CTX_KEK_FILE       file holding the master key (used when CTX_KEK is empty)
+  CTX_KEK_AUTOGEN    create CTX_KEK_FILE on first start when it is missing (1/true)
   CTX_ADDR           listen address (default 127.0.0.1:8787)
   CTX_BLOB_DIR       ciphertext directory (default ./data/blobs)
   CTX_PUBLIC_URL     public base URL used to sign download links
@@ -121,6 +123,24 @@ func bootstrap() (*config.Config, *store.Store, *blob.Switcher, error) {
 		return nil, nil, nil, err
 	}
 
+	// 自动生成的密钥只在空库上成立。库里已有账号说明旧 DEK 是用另一把
+	// KEK 包裹的，这时候"生成一把新的然后照常启动"只会让所有内容变成
+	// 解不开的乱码——宁可启动失败，也不要把数据静默写坏。
+	if cfg.KEKSource == config.KEKSourceGenerated {
+		n, err := st.CountTenants(context.Background())
+		if err != nil {
+			st.Close()
+			return nil, nil, nil, fmt.Errorf("store: count tenants: %w", err)
+		}
+		if n > 0 {
+			st.Close()
+			return nil, nil, nil, fmt.Errorf(
+				"config: a new master key was generated at %s, but the database already has %d account(s); "+
+					"restore the original key (set CTX_KEK, or put the old key back into CTX_KEK_FILE) instead of generating a new one",
+				cfg.KEKFile, n)
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if dbCfg, secrets, err := st.GetStorageConfig(ctx); err == nil && dbCfg.Provider == "s3" {
@@ -147,6 +167,12 @@ func runServe() error {
 		return err
 	}
 	defer st.Close()
+
+	// 自动生成的密钥丢了就再也解不开已有内容，必须把这句话说清楚。
+	if cfg.KEKSource == config.KEKSourceGenerated {
+		log.Warn("generated a new master key on first start — back it up now",
+			"path", cfg.KEKFile, "hint", "losing this file makes all stored content unreadable")
+	}
 
 	rootCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -212,7 +238,8 @@ func runServe() error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Info("qclip listening", "addr", cfg.Addr, "public_url", cfg.PublicURL, "ttl_hours", int(cfg.TTL.Hours()))
+		log.Info("qclip listening", "addr", cfg.Addr, "public_url", cfg.PublicURL,
+			"db", st.Driver(), "ttl_hours", int(cfg.TTL.Hours()))
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -245,6 +272,9 @@ func sweepLoop(ctx context.Context, st *store.Store, log *slog.Logger) {
 		if m, err := st.CleanupSessions(ctx); err == nil && m > 0 {
 			log.Info("cleaned sessions", "count", m)
 		}
+		if n, err := st.CleanupDeviceGrants(ctx); err == nil && n > 0 {
+			log.Info("cleaned device grants", "count", n)
+		}
 	}
 
 	sweep()
@@ -261,10 +291,15 @@ func sweepLoop(ctx context.Context, st *store.Store, log *slog.Logger) {
 func runToken(args []string) error {
 	name := "device"
 	tenantHandle := ""
+	readOnly := false
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--tenant" && i+1 < len(args) {
 			tenantHandle = args[i+1]
 			i++
+			continue
+		}
+		if args[i] == "--read-only" {
+			readOnly = true
 			continue
 		}
 		if len(args[i]) > 0 && args[i][0] != '-' {
@@ -288,11 +323,20 @@ func runToken(args []string) error {
 	if err != nil {
 		return fmt.Errorf("找不到租户（先启动一次 qclip serve 完成初始化）: %w", err)
 	}
-	token, err := st.CreateDevice(ctx, tenantID, name, "cli")
+	var scopes []string
+	if readOnly {
+		scopes = []string{"read:self"}
+	}
+	token, err := st.CreateDeviceScoped(ctx, tenantID, name, "cli", scopes)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("tenant: %s\ntoken:  %s\n\nAdd it to your shell:\n  export CTX_TOKEN=%s\n", tenantID, token, token)
+	mode := "读写"
+	if readOnly {
+		mode = "只读"
+	}
+	fmt.Printf("tenant: %s\nscope:  %s\ntoken:  %s\n\nAdd it to your shell:\n  export CTX_TOKEN=%s\n",
+		tenantID, mode, token, token)
 	return nil
 }
 

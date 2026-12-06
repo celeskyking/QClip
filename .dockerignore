@@ -1,12 +1,41 @@
-# 客户端真实会复制的东西，不适合进构建上下文
+# 构建镜像只需要 Go 源码与 go.mod/go.sum；其余都不该进入构建上下文。
+.git/
+.github/
+.gitignore
+
+# 本地生成物 / 缓存
 .cache/
 data/
 bin/
+dist/
+.build/
+backups/
+*.log
+
+# 密钥与本地配置
 .env
-*.local
+.env.*
+*.pem
+*.key
+.github-token
+
+# 与镜像无关的子项目
+docs/
+prototype/
+macapp/
+assets/
+deploy/
 
 # 编辑器 / 系统
 .DS_Store
 .idea/
 .vscode/
 *.swp
+node_modules/
+
+# 容器文件本身
+Dockerfile
+.dockerignore
+docker-compose*.yml
+*.md
+LICENSE

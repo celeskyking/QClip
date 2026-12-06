@@ -228,7 +228,7 @@ func principalForSession(tenantID, sessionHash string) model.Principal {
 	return model.Principal{
 		TenantID:  tenantID,
 		SessionID: sessionHash,
-		Scopes:    []string{"read:self"},
+		Scopes:    []string{"read:self", "write:self"},
 	}
 }
 

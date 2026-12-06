@@ -29,6 +29,11 @@
     audit: [],
     auditFilter: "all",
     shareTargets: [],
+    agents: null,        // 接入 Agent 的目录与检测结果
+    agentOS: detectOS(),
+    agentBase: "",       // Agent 访问 QClip 的地址（可在页面上改）
+    agentMode: (detectOS() === "darwin" && !isIPadLike()) ? "app" : "bridge", // app | bridge | direct
+    deviceCode: null, // /device 登录页的设备码；null 表示不在设备登录流程
     loading: false,
     inviteToken: "",
   };
@@ -64,6 +69,12 @@
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"]/g, (c) =>
       ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  }
+
+  // textarea 是 RCDATA：只需要转义 & < >，引号原样保留成 JSON。
+  function escText(s) {
+    return String(s == null ? "" : s).replace(/[&<>]/g, (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
   }
 
   const pad2 = (n) => String(n).padStart(2, "0");
@@ -125,8 +136,9 @@
 
   // ---------------- 弹层 ----------------
 
-  function openDialog(html, mount) {
+  function openDialog(html, mount, opts) {
     $("dialog").innerHTML = html;
+    $("dialog").classList.toggle("wide", !!(opts && opts.wide));
     $("overlay").classList.remove("hidden");
     mount && mount($("dialog"));
     enhancePasswordFields();
@@ -134,6 +146,7 @@
   function closeDialog() {
     $("overlay").classList.add("hidden");
     $("dialog").innerHTML = "";
+    $("dialog").classList.remove("wide");
   }
 
   // ---------------- 密码可见性 ----------------
@@ -179,6 +192,7 @@
   function showSetup(note) {
     setVisible("login", false);
     setVisible("invite", false);
+    setVisible("device", false);
     setVisible("app", false);
     setVisible("setup", true);
     const err = $("setupError");
@@ -193,11 +207,72 @@
     el.classList.toggle("hidden", !visible);
   }
 
+  function normalizeDeviceCode(input) {
+    return String(input || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
+  }
+
+  function formatDeviceCode(code) {
+    const c = normalizeDeviceCode(code);
+    return c.length === 8 ? c.slice(0, 4) + "-" + c.slice(4) : c;
+  }
+
+  function showDeviceApproval() {
+    state.authed = true;
+    setVisible("login", false);
+    setVisible("setup", false);
+    setVisible("invite", false);
+    setVisible("app", false);
+    setVisible("device", true);
+
+    const input = $("deviceCodeInput");
+    const btn = $("deviceApproveBtn");
+    input.disabled = false;
+    input.value = formatDeviceCode(state.deviceCode || "");
+    btn.disabled = false;
+    btn.textContent = "批准接入";
+    $("deviceError").textContent = "";
+    $("deviceHint").textContent = "批准后回到 QClip.app；如果不是你发起的，直接关闭此页面。";
+    btn.onclick = approveDevice;
+    input.onkeydown = (e) => { if (e.key === "Enter") approveDevice(); };
+    setTimeout(() => input.focus(), 60);
+  }
+
+  async function approveDevice() {
+    const input = $("deviceCodeInput");
+    const btn = $("deviceApproveBtn");
+    const code = normalizeDeviceCode(input.value);
+    if (code.length !== 8) {
+      $("deviceError").textContent = "请输入 App 上显示的 8 位设备码";
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = "批准中…";
+    $("deviceError").textContent = "";
+    try {
+      await apiJSON("/v1/device/approve", {
+        method: "POST",
+        body: JSON.stringify({ user_code: code }),
+      });
+      state.deviceCode = null;
+      history.replaceState({}, "", "/");
+      input.disabled = true;
+      btn.disabled = false;
+      btn.textContent = "进入时间线";
+      btn.onclick = () => enterApp();
+      $("deviceHint").textContent = "已批准。可以回到 QClip.app，它会自动完成登录。";
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = "批准接入";
+      $("deviceError").textContent = err.message;
+    }
+  }
+
   function showLogin(message) {
     state.authed = false;
     state.inviteToken = "";
     setVisible("app", false);
     setVisible("invite", false);
+    setVisible("device", false);
     setVisible("setup", false);
     setVisible("login", true);
     const err = $("loginError");
@@ -212,6 +287,13 @@
     setVisible("invite", false);
     setVisible("setup", false);
     setVisible("app", true);
+
+    // 从 /device?code=... 进来时，登录/初始化完成后直接回到设备确认页。
+    if (state.deviceCode !== null) {
+      showDeviceApproval();
+      return;
+    }
+
     switchView("timeline");
     loadSettings();
   }
@@ -219,6 +301,10 @@
   async function boot() {
     const m = location.pathname.match(/^\/invite\/(.+)$/);
     if (m) return showInvite(decodeURIComponent(m[1]));
+
+    if (location.pathname === "/device" || location.pathname === "/device/") {
+      state.deviceCode = normalizeDeviceCode(new URLSearchParams(location.search).get("code") || "");
+    }
 
     // 顺序很重要：**先确认会话**。已登录的用户不该因为一次初始化状态查询
     // （服务端重启、缓存、甚至数据被重置）被踢回"创建管理员"页面。
@@ -243,7 +329,7 @@
       }
     } catch (e) { /* 忽略，按登录页处理 */ }
 
-    showLogin();
+    showLogin(state.deviceCode !== null ? "登录后确认设备接入" : "");
   }
 
   $("setupForm").addEventListener("submit", async (e) => {
@@ -280,6 +366,7 @@
     state.inviteToken = token;
     setVisible("login", false);
     setVisible("app", false);
+    setVisible("device", false);
     setVisible("setup", false);
     setVisible("invite", true);
     $("inviteError").textContent = "";
@@ -382,6 +469,7 @@
     render();
     if (view === "timeline") loadTimeline();
     if (view === "shared") loadShared();
+    if (view === "agents") loadAgents();
     if (view === "admin") loadAdmin();
     if (view === "audit") loadAudit();
   }
@@ -393,6 +481,13 @@
       if (state.view !== "timeline") switchView("timeline");
       else loadTimeline();
     }, 220);
+  });
+
+  // 接入页的访问地址：输入时先记在 state 里，避免重新渲染丢内容。
+  document.addEventListener("input", (e) => {
+    if (e.target && e.target.id === "agentBase") {
+      state.agentBase = e.target.value.trim();
+    }
   });
 
   // ---------------- 数据 ----------------
@@ -478,6 +573,7 @@
 
     if (state.view === "timeline") renderTimeline();
     if (state.view === "shared") renderShared();
+    if (state.view === "agents") renderAgents();
     if (state.view === "admin") renderAdmin();
     if (state.view === "audit") renderAudit();
     renderInspector();
@@ -585,8 +681,400 @@
     main.innerHTML = html;
   }
 
-  const ADMIN_TABS = [["overview", "概览"], ["devices", "设备"], ["members", "成员"], ["retention", "保留策略"], ["storage", "存储"]];
+  // ---------------- 接入 Agent ----------------
 
+  const AGENT_OS_LABEL = { darwin: "macOS", windows: "Windows", linux: "Linux" };
+
+  function detectOS() {
+    const p = String(
+      (navigator.userAgentData && navigator.userAgentData.platform) ||
+      navigator.platform || navigator.userAgent || "").toLowerCase();
+    if (p.includes("mac")) return "darwin";
+    if (p.includes("win")) return "windows";
+    return "linux";
+  }
+
+  // iPad 的 navigator.platform 也是 MacIntel，但它跑不了 macOS App。
+  function isIPadLike() {
+    return /mac/i.test(String(navigator.platform || "")) && Number(navigator.maxTouchPoints || 0) > 1;
+  }
+
+  function agentInitials(name) {
+    const parts = String(name || "?").trim().split(/\s+/);
+    if (!/^[A-Za-z0-9]/.test(parts[0])) return parts[0].slice(0, 2).toUpperCase();
+    const s = parts.length > 1 ? parts[0][0] + parts[1][0] : parts[0].slice(0, 2);
+    return s.toUpperCase();
+  }
+
+  function mimeFor(lang) {
+    return ({ json: "application/json", yaml: "text/yaml", toml: "text/plain", shell: "text/plain" })[lang] || "text/plain";
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("已复制");
+    } catch (e) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.cssText = "position:fixed;left:-9999px;top:0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); toast("已复制"); }
+      catch (e2) { toast("复制失败，请手动选择"); }
+      ta.remove();
+    }
+  }
+
+  function downloadText(name, text, mime) {
+    const blob = new Blob([text], { type: mime || "text/plain" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  async function loadAgents() {
+    try {
+      state.agents = await apiJSON("/v1/agent-targets?os=" + encodeURIComponent(state.agentOS));
+      if (!state.agentBase) {
+        const pub = state.agents.public_url || "";
+        const loopback = /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(pub);
+        state.agentBase = loopback ? location.origin : pub;
+      }
+    } catch (e) {
+      state.agents = { targets: [], os: state.agentOS, server_os: state.agentOS };
+      if (!state.agentBase) state.agentBase = location.origin;
+      toast("读取 Agent 列表失败：" + e.message);
+    }
+    render();
+  }
+
+  function renderAgents() {
+    const main = $("main");
+    const data = state.agents;
+    const osLabel = AGENT_OS_LABEL[state.agentOS] || state.agentOS;
+
+    const mode = state.agentMode;
+    const app = mode === "app";
+    const bridge = mode === "bridge";
+    const direct = mode === "direct";
+
+    const sub = app
+      ? "QClip.app 本地桥 · 127.0.0.1:8788"
+      : bridge
+        ? "本地 stdio 桥 · Agent 配置无 token"
+        : "MCP · Streamable HTTP";
+    const lede = app
+      ? "Agent 只连 QClip.app 的本地桥，配置里没有 token、没有路径。需要 QClip.app 正在运行（支持登录自启）。"
+      : bridge
+        ? "Agent 配置里只有 <code>qclip mcp serve</code>，token 保存在本机配置中。"
+        : "每个 Agent 会签发一枚<b>只读</b>令牌，随时可以在「管理 → 设备」撤销。";
+    const modeHint = app
+      ? "零配置：URL 固定为 http://127.0.0.1:8788/mcp"
+      : bridge
+        ? "先在「配置本机」保存一次 token，之后所有 Agent 共用"
+        : "每个 Agent 单独签发只读 token，配置里会包含 token";
+    const baseBlock = app
+      ? '<div class="agent-tip">服务器地址与令牌在 QClip.app 设置里配置；Agent 只连本机 127.0.0.1:8788。</div>'
+      : `<div class="agent-base">
+        <label for="agentBase">Agent 访问地址</label>
+        <input id="agentBase" value="${esc(state.agentBase || location.origin)}" spellcheck="false" autocomplete="off">
+        <span class="dim">Agent 所在机器能访问到的 QClip 地址（局域网 IP 或公网域名）</span>
+      </div>`;
+
+    let html = `<div class="view-head"><h2>接入 Agent</h2>
+      <span class="sub">${sub}</span>
+      <span class="spacer"></span>
+      <button class="btn ghost" data-act="agent-refresh">刷新</button>
+      <button class="btn ghost" data-act="agent-custom">自定义 JSON</button>
+      ${bridge ? '<button class="btn primary" data-act="agent-bridge-login">配置本机</button>' : ""}</div>
+      <p class="agent-lede">把 QClip 接进你的 Agent，它就能按 id 读取你复制过的内容。${lede}</p>
+      <div class="agent-mode">
+        <div class="seg">
+          <button data-act="agent-mode" data-mode="app" class="${app ? "on" : ""}" ${(state.agentOS !== "darwin" || isIPadLike()) ? "disabled title=\"需要 macOS 版 QClip.app\"" : ""}>App 本地桥 · 推荐</button>
+          <button data-act="agent-mode" data-mode="bridge" class="${bridge ? "on" : ""}">CLI 桥</button>
+          <button data-act="agent-mode" data-mode="direct" class="${direct ? "on" : ""}">直连 HTTP</button>
+        </div>
+        <span class="dim">${modeHint}</span>
+      </div>
+      <div class="agent-os">
+        <span class="lbl">我的系统</span>
+        <div class="seg">
+          ${["darwin", "windows", "linux"].map((o) =>
+            `<button data-act="agent-os" data-os="${o}" class="${state.agentOS === o ? "on" : ""}">${AGENT_OS_LABEL[o]}</button>`).join("")}
+        </div>
+      </div>
+      ${baseBlock}`;
+
+    if (!data) {
+      html += '<div class="agent-grid">' + Array.from({ length: 4 }, () => '<div class="skeleton agent-skeleton"></div>').join("") + "</div>";
+      main.innerHTML = html;
+      return;
+    }
+
+    const detected = (data.targets || []).filter((t) => t.detected_on_server).map((t) => t.name);
+    const serverLabel = AGENT_OS_LABEL[data.server_os] || data.server_os || "—";
+    const note = app
+      ? "App 本地桥只在 127.0.0.1:8788 上监听；这里不需要 token，也和服务器本机是否装了 CLI 无关。"
+      : detected.length
+        ? `QClip 服务器（${serverLabel}）本机检测到：${detected.join("、")}。`
+        : `QClip 服务器（${serverLabel}）本机没有检测到这些 CLI —— 通常是因为服务端跑在 Docker / VPS 上，而客户端其实在你的电脑上。`;
+    const hint = app
+      ? "如果 Agent 连不上，先确认 QClip.app 正在运行；桥没有启动时 127.0.0.1:8788 不会有响应。"
+      : "网页无法读取你电脑上的文件，所以「一键接入」会生成命令或配置文件，由你复制/下载后执行。";
+
+    html += `<div class="agent-note">
+      <div><b>浏览器系统：</b>${esc(osLabel)}　<b>服务器：</b>${esc(serverLabel)}</div>
+      <div>${esc(note)}</div>
+      <div class="dim">${esc(hint)}</div>
+    </div>`;
+    html += `<div class="agent-grid">${(data.targets || []).map(agentCard).join("")}</div>`;
+    main.innerHTML = html;
+  }
+
+  function agentCard(t) {
+    const app = state.agentMode === "app";
+    const bridge = state.agentMode === "bridge";
+    const path = t.paths && t.paths[state.agentOS];
+    const isCustom = t.id === "custom";
+    const chips = [
+      `<span class="tag accent">${bridge ? "stdio" : "HTTP"}</span>`,
+      '<span class="tag ok">只读</span>',
+      app ? '<span class="tag">本机</span>' : "",
+      (!app && !bridge && t.connected) ? '<span class="tag ok">已接入</span>' : "",
+      (!app && t.detected_on_server) ? '<span class="tag">服务器已检测</span>' : "",
+    ].join("");
+    let actions = "";
+    if (isCustom) {
+      actions = `<button class="btn primary" data-act="agent-custom">${bridge ? "生成 stdio JSON" : "生成 JSON"}</button>`;
+    } else if (app) {
+      actions = `<button class="btn primary" data-act="agent-app-add" data-id="${esc(t.id)}">添加到 Agent</button>`;
+    } else if (bridge) {
+      actions = `<button class="btn primary" data-act="agent-bridge-add" data-id="${esc(t.id)}">添加到 Agent</button>`;
+    } else {
+      actions = `<button class="btn primary" data-act="agent-connect" data-id="${esc(t.id)}">${t.connected ? "重新接入" : "一键接入"}</button>`;
+      if (t.connected) actions += '<button class="btn ghost" data-act="agent-manage">管理令牌</button>';
+    }
+    return `<div class="agent-card${isCustom ? " custom" : ""}">
+      <div class="agent-mark">${esc(agentInitials(t.name))}</div>
+      <div class="t">${esc(t.name)}</div>
+      <div class="s">${esc(t.summary)}</div>
+      ${path ? `<div class="agent-path" title="${esc(path)}">${esc(path)}</div>` : '<div class="agent-path dim">任意 mcpServers 客户端</div>'}
+      <div class="chips">${chips}</div>
+      <div class="agent-actions">${actions}</div>
+    </div>`;
+  }
+
+  async function openAgentConnect(id) {
+    const t = (state.agents?.targets || []).find((x) => x.id === id);
+    if (!t) return;
+    openDialog(`<h3>正在签发只读令牌…</h3>
+      <div class="desc">为 ${esc(t.name)} 生成接入配置</div>
+      <div class="foot"><button class="btn" data-close>取消</button></div>`,
+      (root) => root.querySelectorAll("[data-close]").forEach((b) => b.onclick = closeDialog));
+    try {
+      const data = await apiJSON(`/v1/agent-targets/${encodeURIComponent(id)}/connect`, {
+        method: "POST",
+        body: JSON.stringify({ os: state.agentOS, name: `${t.name} · web`, base_url: state.agentBase }),
+      });
+      state.agents = null;
+      showAgentConnect(data);
+      loadAgents();
+    } catch (err) {
+      closeDialog();
+      toast("生成失败：" + err.message);
+    }
+  }
+
+  async function openCustomAgent() {
+    openDialog(`<h3>正在生成自定义 JSON…</h3>
+      <div class="desc">签发一枚只读令牌</div>
+      <div class="foot"><button class="btn" data-close>取消</button></div>`,
+      (root) => root.querySelectorAll("[data-close]").forEach((b) => b.onclick = closeDialog));
+    try {
+      const data = await apiJSON("/v1/agent-targets/custom/connect", {
+        method: "POST",
+        body: JSON.stringify({ os: state.agentOS, name: "自定义 MCP", base_url: state.agentBase }),
+      });
+      state.agents = null;
+      showCustomAgent(data);
+      loadAgents();
+    } catch (err) {
+      closeDialog();
+      toast("生成失败：" + err.message);
+    }
+  }
+
+  async function openAgentBridge(id) {
+    try {
+      const data = await apiJSON(`/v1/agent-targets/${encodeURIComponent(id)}/bridge?os=${encodeURIComponent(state.agentOS)}`);
+      showAgentConnect(data);
+    } catch (err) {
+      toast("读取配置失败：" + err.message);
+    }
+  }
+
+  async function openCustomBridge() {
+    try {
+      const data = await apiJSON(`/v1/agent-targets/custom/bridge?os=${encodeURIComponent(state.agentOS)}`);
+      showCustomAgent(data, "bridge");
+    } catch (err) {
+      toast("读取配置失败：" + err.message);
+    }
+  }
+  async function openAgentApp(id) {
+    try {
+      const data = await apiJSON(`/v1/agent-targets/${encodeURIComponent(id)}/app?os=${encodeURIComponent(state.agentOS)}`);
+      showAgentConnect(data);
+    } catch (err) {
+      toast("读取配置失败：" + err.message);
+    }
+  }
+
+  async function openCustomApp() {
+    try {
+      const data = await apiJSON(`/v1/agent-targets/custom/app?os=${encodeURIComponent(state.agentOS)}`);
+      showCustomAgent(data, "app");
+    } catch (err) {
+      toast("读取配置失败：" + err.message);
+    }
+  }
+
+  async function openBridgeLogin() {
+    openDialog(`<h3>正在生成登录命令…</h3>
+      <div class="desc">为本机桥签发一枚只读令牌</div>
+      <div class="foot"><button class="btn" data-close>取消</button></div>`,
+      (root) => root.querySelectorAll("[data-close]").forEach((b) => b.onclick = closeDialog));
+    try {
+      const d = await apiJSON("/v1/agent-targets/bridge/login", {
+        method: "POST",
+        body: JSON.stringify({ os: state.agentOS, base_url: state.agentBase }),
+      });
+      const path = (d.paths || {})[state.agentOS] || "qclip 的用户配置目录";
+      openDialog(`<h3>配置本机（一次性）</h3>
+        <div class="desc">这一步只需做一次：把只读令牌保存到本机配置。之后所有 Agent 都通过 <code>qclip mcp serve</code> 使用它，Agent 配置里不再出现 token。</div>
+        <div class="agent-step">
+          <div class="t">方式一：在终端运行</div>
+          <div class="s">会先验证连通性，再写入本机配置文件（0600）。</div>
+          <div class="codeblock">
+            <pre>${esc(d.command)}</pre>
+            <button class="copy" id="bridgeCopy">复制</button>
+          </div>
+        </div>
+        <div class="agent-step">
+          <div class="t">方式二：保存配置文件</div>
+          <div class="s">放到 <code>${esc(path)}</code>，并确保权限为 600。</div>
+          <button class="btn" id="bridgeDownload">下载 config.json</button>
+        </div>
+        <div class="warnline">令牌只显示这一次；关闭后无法再次查看。丢失就重新生成，或到「管理 → 设备」撤销。</div>
+        <div class="foot"><button class="btn" data-close>关闭</button></div>`, (root) => {
+        root.querySelectorAll("[data-close]").forEach((b) => b.onclick = closeDialog);
+        $("bridgeCopy").onclick = () => copyText(d.command);
+        $("bridgeDownload").onclick = () => downloadText("config.json", d.config, "application/json");
+      }, { wide: true });
+    } catch (err) {
+      closeDialog();
+      toast("生成失败：" + err.message);
+    }
+  }
+
+  function showAgentConnect(data) {
+    const c = data.connection;
+    const mode = c.mode || (c.token ? "direct" : "bridge");
+    const isApp = mode === "app";
+    const isBridge = mode === "bridge";
+    const noToken = isApp || isBridge;
+    const notes = (c.notes || []).map((n) => `<div class="agent-tip">${esc(n)}</div>`).join("");
+    const desc = isApp
+      ? `App 本地桥配置：Agent 只连 <code>http://127.0.0.1:8788/mcp</code>，没有 token、没有路径。需要 QClip.app 正在运行。`
+      : isBridge
+        ? `本地桥配置：Agent 只启动 <code>qclip mcp serve</code>，下面的片段里没有 token。如果还没配置本机，先点「配置本机」或在终端运行 <code>qclip mcp login</code>。`
+        : `已签发只读令牌 <b>${esc(data.device?.name || "")}</b>。令牌只显示这一次，关闭后无法再查看。`;
+    let html = `<h3>${noToken ? "添加到" : "接入"} ${esc(c.name)}</h3>
+      <div class="desc">${desc}</div>
+      <div class="agent-steps">`;
+    c.steps.forEach((s, i) => {
+      html += `<div class="agent-step">
+        <div class="t">${esc(s.title)}</div>
+        ${s.description ? `<div class="s">${esc(s.description)}</div>` : ""}
+        <div class="codeblock">
+          <pre>${esc(s.code)}</pre>
+          <button class="copy" data-copy="${i}">复制</button>
+        </div>
+      </div>`;
+    });
+    html += "</div>";
+    if (c.files && c.files.length) {
+      html += `<div class="agent-files"><div class="t">需要保存的文件</div>`;
+      c.files.forEach((f, i) => {
+        html += `<div class="fileline">
+          <span class="fname">${esc(f.path)}</span>
+          <button class="btn ghost" data-file-copy="${i}">复制</button>
+          <button class="btn ghost" data-file-dl="${i}">下载</button>
+        </div>`;
+      });
+      html += "</div>";
+    }
+    html += `${notes}
+      <div class="foot">
+        <button class="btn" data-close>关闭</button>
+        <button class="btn" data-copy-all>复制配置</button>
+        <button class="btn primary" data-dl-all>下载配置</button>
+      </div>`;
+
+    openDialog(html, (root) => {
+      root.querySelectorAll("[data-close]").forEach((b) => b.onclick = closeDialog);
+      root.querySelectorAll("[data-copy]").forEach((b) => {
+        b.onclick = () => copyText(c.steps[Number(b.dataset.copy)].code);
+      });
+      root.querySelectorAll("[data-file-copy]").forEach((b) => {
+        b.onclick = () => copyText(c.files[Number(b.dataset.fileCopy)].content);
+      });
+      root.querySelectorAll("[data-file-dl]").forEach((b) => {
+        const f = c.files[Number(b.dataset.fileDl)];
+        b.onclick = () => downloadText(f.path.split("/").pop(), f.content, mimeFor(f.language));
+      });
+      root.querySelector("[data-copy-all]").onclick = () => copyText(c.snippet);
+      root.querySelector("[data-dl-all]").onclick = () => {
+        const name = c.target_id === "codex" ? "config.toml" : c.target_id === "dsh" ? "cordis.patch.yml" : "mcp.json";
+        const lang = c.target_id === "codex" ? "toml" : c.target_id === "dsh" ? "yaml" : "json";
+        downloadText(name, c.snippet, mimeFor(lang));
+      };
+    }, { wide: true });
+  }
+
+  function showCustomAgent(data, modeOverride) {
+    const c = data.connection;
+    const mode = modeOverride || c.mode || (c.token ? "direct" : "bridge");
+    const isApp = mode === "app";
+    const isBridge = mode === "bridge";
+    const noToken = isApp || isBridge;
+    const title = isApp ? "自定义 HTTP JSON" : isBridge ? "自定义 stdio JSON" : "自定义 JSON";
+    const desc = isApp
+      ? "App 本地桥配置：Agent 只连 http://127.0.0.1:8788/mcp，没有 token。需要 QClip.app 正在运行。"
+      : isBridge
+        ? "本地桥配置：Agent 只启动 qclip mcp serve，不需要 url 和 token。先确保已经「配置本机」。"
+        : "已签发只读令牌。下面是标准 mcpServers 结构，可以按客户端要求修改后再复制。";
+    openDialog(`<h3>${title}</h3>
+      <div class="desc">${desc}</div>
+      <textarea class="codearea" id="customJSON" spellcheck="false">${escText(c.snippet)}</textarea>
+      ${noToken ? '<div class="agent-tip">配置里没有 token。</div>' : '<div class="warnline">令牌只显示这一次；关闭后无法再次查看。</div>'}
+      <div class="foot">
+        <button class="btn" data-close>关闭</button>
+        <button class="btn" id="customDownload">下载 mcp.json</button>
+        <button class="btn primary" id="customCopy">复制 JSON</button>
+      </div>`, (root) => {
+      root.querySelectorAll("[data-close]").forEach((b) => b.onclick = closeDialog);
+      $("customCopy").onclick = () => copyText($("customJSON").value);
+      $("customDownload").onclick = () => downloadText("mcp.json", $("customJSON").value, "application/json");
+    }, { wide: true });
+  }
+
+  const ADMIN_TABS = [["overview", "概览"], ["devices", "设备"], ["members", "成员"], ["retention", "保留策略"], ["storage", "存储"]];
   function renderAdmin() {
     const owner = !!state.settings?.is_owner;
     const tabs = ADMIN_TABS.filter(([k]) => (k !== "members" && k !== "storage") || owner);
@@ -631,14 +1119,19 @@
     return `<div class="panel">
       <div class="ph"><span class="t">设备与令牌</span><span class="spacer"></span>
         <button class="btn primary" data-act="new-token">新建令牌</button></div>
-      ${state.devices.length ? state.devices.map((d) => `
+      ${state.devices.length ? state.devices.map((d) => {
+        const scopes = d.scopes || [];
+        const readOnly = scopes.length > 0 && !scopes.includes("write:self");
+        return `
         <div class="pr">
           <div class="grow">
             <div class="t">${esc(d.name)}${d.revoked_at ? ' <span class="tag">已撤销</span>' : ""}</div>
             <div class="s">${esc(d.platform)} · ${d.last_seen_at ? relTime(d.last_seen_at) + "使用" : "从未使用"}</div>
           </div>
+          <span class="tag ${readOnly ? "accent" : ""}">${readOnly ? "只读" : "读写"}</span>
           ${d.revoked_at ? "" : `<button class="btn danger" data-act="revoke-device" data-id="${esc(d.id)}">撤销</button>`}
-        </div>`).join("") : '<div class="empty">还没有设备</div>'}
+        </div>`;
+      }).join("") : '<div class="empty">还没有设备</div>'}
     </div>`;
   }
 
@@ -755,7 +1248,7 @@
 
   function renderInspector() {
     const box = $("inspector");
-    if (state.view === "admin" || state.view === "audit") { box.innerHTML = ""; return; }
+    if (state.view === "admin" || state.view === "audit" || state.view === "agents") { box.innerHTML = ""; return; }
 
     if (state.view === "shared") {
       const s = state.shared.find((x) => x.grant_id === state.selected?.id);
@@ -918,6 +1411,28 @@
       }
       case "test-storage": await testStorage(); break;
       case "save-storage": await saveStorage(); break;
+      case "agent-connect": await openAgentConnect(el.dataset.id); break;
+      case "agent-bridge-add": await openAgentBridge(el.dataset.id); break;
+      case "agent-app-add": await openAgentApp(el.dataset.id); break;
+      case "agent-bridge-login": await openBridgeLogin(); break;
+      case "agent-mode":
+        if (el.dataset.mode === "app" && (state.agentOS !== "darwin" || isIPadLike())) break;
+        state.agentMode = el.dataset.mode;
+        renderAgents();
+        break;
+      case "agent-custom":
+        if (state.agentMode === "app") await openCustomApp();
+        else if (state.agentMode === "bridge") await openCustomBridge();
+        else await openCustomAgent();
+        break;
+      case "agent-os":
+        state.agentOS = el.dataset.os;
+        if (state.agentOS !== "darwin" && state.agentMode === "app") state.agentMode = "bridge";
+        state.agents = null;
+        loadAgents();
+        break;
+      case "agent-refresh": state.agents = null; loadAgents(); break;
+      case "agent-manage": state.adminTab = "devices"; switchView("admin"); break;
       case "reset-storage": {
         try {
           await api("/v1/storage-config", { method: "DELETE" });

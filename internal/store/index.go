@@ -69,7 +69,7 @@ func (s *Store) IndexItem(ctx context.Context, tenantID, itemID string) error {
 	}
 	sum := summarize.Summarize(it.Title, string(plain))
 
-	_, err = s.pool.Exec(ctx, `
+	_, err = s.db.Exec(ctx, `
 		update items set search_tokens = $1, token_count = $2, summary = $3, summary_at = now()
 		 where id = $4 and tenant_id = $5`,
 		tokenize.Join(tokens), len(tokens), sum.Overview, itemID, tenantID)
@@ -121,6 +121,12 @@ func (s *Store) Search(ctx context.Context, tenantID, query string, limit int) (
 		terms = terms[:maxQueryTerms]
 	}
 
+	// SQLite 没有 to_tsvector/GIN；个人使用规模下直接在 Go 里过滤所有已索引条目。
+	// 这是有意的取舍：不引入 FTS5 的表/触发器/重建逻辑，换取实现简单。
+	if s.dialect == dialectSQLite {
+		return s.searchSQLite(ctx, tenantID, terms, limit)
+	}
+
 	filter := `tenant_id = $1 and deleted_at is null
 	           and sensitivity <> 'no_agent'
 	           and (expires_at is null or expires_at > now())
@@ -131,7 +137,7 @@ func (s *Store) Search(ctx context.Context, tenantID, query string, limit int) (
 		totalDocs int
 		avgdl     float64
 	)
-	if err := s.pool.QueryRow(ctx, `
+	if err := s.db.QueryRow(ctx, `
 		select count(*), coalesce(avg(nullif(token_count, 0)), 1)
 		  from items where `+filter, tenantID).Scan(&totalDocs, &avgdl); err != nil {
 		return nil, fmt.Errorf("store: bm25 stats: %w", err)
@@ -142,7 +148,7 @@ func (s *Store) Search(ctx context.Context, tenantID, query string, limit int) (
 
 	// 候选集：任一 token 命中即可（OR），打分交给 BM25。
 	tsquery := strings.Join(quoteTSAll(terms), " | ")
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		select `+itemCols+`, search_tokens, token_count
 		  from items
 		 where `+filter+`
@@ -181,7 +187,7 @@ func (s *Store) Search(ctx context.Context, tenantID, query string, limit int) (
 	df := make(map[string]int, len(terms))
 	for _, term := range terms {
 		var c int
-		if err := s.pool.QueryRow(ctx, `
+		if err := s.db.QueryRow(ctx, `
 			select count(*) from items
 			 where `+filter+` and to_tsvector('simple', search_tokens) @@ to_tsquery('simple', $2)`,
 			tenantID, quoteTS(term)).Scan(&c); err != nil {
@@ -230,12 +236,111 @@ func (s *Store) Search(ctx context.Context, tenantID, query string, limit int) (
 	return hits, nil
 }
 
+// searchSQLite 是小规模后端的检索实现。
+//
+// 把该租户所有已索引条目读出来，在内存里算 df / BM25。
+// 个人使用（几千到几万条）足够；如果以后 SQLite 上到十万级，
+// 再换成 FTS5 或物化倒排表。
+func (s *Store) searchSQLite(ctx context.Context, tenantID string, terms []string, limit int) ([]SearchHit, error) {
+	rows, err := s.db.Query(ctx, `
+		select `+itemCols+`, search_tokens, token_count
+		  from items
+		 where tenant_id = $1 and deleted_at is null
+		   and sensitivity <> 'no_agent'
+		   and (expires_at is null or expires_at > now())
+		   and search_tokens <> ''
+		 order by captured_at desc`, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("store: sqlite search: %w", err)
+	}
+	defer rows.Close()
+
+	type doc struct {
+		item   model.Item
+		tokens map[string]int
+		dl     int
+	}
+	var (
+		docs      []doc
+		totalDocs int
+		sumDL     int
+		df        = make(map[string]int, len(terms))
+	)
+	for rows.Next() {
+		var (
+			it  model.Item
+			raw string
+			dl  int
+		)
+		it, err := scanItem(rows, &raw, &dl)
+		if err != nil {
+			return nil, err
+		}
+		tf := make(map[string]int)
+		for _, tok := range strings.Fields(raw) {
+			tf[tok]++
+		}
+		docs = append(docs, doc{item: it, tokens: tf, dl: dl})
+		totalDocs++
+		sumDL += dl
+		for _, term := range terms {
+			if tf[term] > 0 {
+				df[term]++
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if totalDocs == 0 {
+		return nil, nil
+	}
+	avgdl := float64(sumDL) / float64(totalDocs)
+	if avgdl <= 0 {
+		avgdl = 1
+	}
+
+	hits := make([]SearchHit, 0, len(docs))
+	for _, d := range docs {
+		score := 0.0
+		for _, term := range terms {
+			f := float64(d.tokens[term])
+			if f == 0 {
+				continue
+			}
+			n := float64(df[term])
+			idf := math.Log(1 + (float64(totalDocs)-n+0.5)/(n+0.5))
+			denom := f + bm25K1*(1-bm25B+bm25B*float64(d.dl)/avgdl)
+			score += idf * f * (bm25K1 + 1) / denom
+		}
+		if score <= 0 {
+			continue
+		}
+		snippet := tokenize.Snippet(d.item.Summary, terms, 120)
+		if snippet == "" {
+			snippet = d.item.Title
+		}
+		hits = append(hits, SearchHit{Item: d.item, Score: score, Match: "keyword", Snippet: snippet})
+	}
+
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].Score == hits[j].Score {
+			return hits[i].Item.CapturedAt.After(hits[j].Item.CapturedAt)
+		}
+		return hits[i].Score > hits[j].Score
+	})
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	return hits, nil
+}
+
 // ReindexPending 给存量数据补索引（换了分词方案、或功能上线前的数据）。
 func (s *Store) ReindexPending(ctx context.Context, limit int) (int, error) {
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		select tenant_id, id from items
 		 where search_tokens = '' and deleted_at is null
 		 order by captured_at desc

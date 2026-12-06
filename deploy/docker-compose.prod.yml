@@ -1,9 +1,23 @@
-# 生产栈：Caddy（TLS）+ qclip + Postgres。
+# 生产栈：Caddy（自动 TLS）+ qclip + Postgres。只暴露 80/443。
 #
-# 与本地 docker-compose.yml 的区别：
-#   - 不对外暴露 8787 和 5432，只有 Caddy 的 80/443
-#   - 数据卷独立命名，避免和本地开发数据混在一起
-#   - qclip 带健康检查，Caddy 等它就绪
+# 用法（在 repo 根目录）：
+#
+#   cp deploy/.env.example deploy/.env    # 填域名、邮箱、数据库密码
+#   make prod-up                          # = docker compose -f deploy/docker-compose.prod.yml up -d --build
+#
+# 与根目录 docker-compose.yml 的区别：
+#   - qclip 和 db 不发布端口，只走容器内网
+#   - 域名 / ACME 邮箱 / 数据库密码读 deploy/.env
+#   - 数据卷独立（pgdata / qclipdata），不会和本地开发数据混在一起
+#
+# 其他 CTX_* 高级配置（S3 对象存储等）仍可写在 repo 根目录的 .env 里，
+# 通过下面的 env_file 传进来；根 .env 里的 CTX_KEK 也会优先于自动生成的密钥。
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
   caddy:
@@ -12,6 +26,11 @@ services:
     ports:
       - "80:80"
       - "443:443"
+      - "443:443/udp" # HTTP/3
+    environment:
+      # Caddyfile 通过 {$CTX_DOMAIN} / {$ACME_EMAIL} 读取。
+      CTX_DOMAIN: ${CTX_DOMAIN:?请在 deploy/.env 里设置 CTX_DOMAIN（只写域名，不带 https://）}
+      ACME_EMAIL: ${ACME_EMAIL:-admin@example.com}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -19,18 +38,27 @@ services:
     depends_on:
       qclip:
         condition: service_healthy
+    logging: *default-logging
 
   qclip:
     build:
       context: ..
       dockerfile: Dockerfile
+      args:
+        VERSION: ${QCLIP_VERSION:-prod}
+    image: qclip:${QCLIP_VERSION:-prod}
     restart: unless-stopped
     env_file:
-      - ../.env
+      - path: ../.env
+        required: false
     environment:
-      CTX_DATABASE_URL: postgres://ctx:${POSTGRES_PASSWORD:-change-me}@db:5432/ctx?sslmode=disable
+      CTX_DATABASE_URL: postgres://ctx:${POSTGRES_PASSWORD:?请在 deploy/.env 里设置 POSTGRES_PASSWORD}@db:5432/ctx?sslmode=disable
       CTX_ADDR: 0.0.0.0:8787
-      CTX_PUBLIC_URL: https://ctx.example.com
+      CTX_BLOB_DIR: /data/blobs
+      CTX_KEK_FILE: /data/kek
+      CTX_KEK_AUTOGEN: ${CTX_KEK_AUTOGEN:-1}
+      # 证书由 Caddy 终止，这里必须是 https，否则 cookie 的 Secure 标志不会加。
+      CTX_PUBLIC_URL: https://${CTX_DOMAIN}
     volumes:
       - qclipdata:/data
     healthcheck:
@@ -38,16 +66,20 @@ services:
       interval: 10s
       timeout: 3s
       retries: 12
+      start_period: 20s
     depends_on:
       db:
         condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
 
   db:
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: ctx
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 deploy/.env 里设置 POSTGRES_PASSWORD}
       POSTGRES_DB: ctx
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -56,6 +88,9 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
 
 volumes:
   pgdata:
