@@ -21,7 +21,7 @@ import (
 	"github.com/sky/cloud-clipdaboard/internal/mcpbridge"
 )
 
-const mcpUsage = `qclip mcp — 本地 MCP 桥
+const mcpUsage = `qclip mcp — 本地 MCP 桥（CLI）
 
 usage:
   qclip mcp serve                     run the stdio bridge (used by MCP clients)
@@ -33,7 +33,7 @@ usage:
 
 Agent 配置（CLI 桥）里只写：{"command":"qclip","args":["mcp","serve"]}
 token 保存在本机配置文件中（0600），不会出现在每个 Agent 的配置里。
-QClip.app 会调用 qclip mcp listen，在 127.0.0.1:8788 提供本地 HTTP 桥。
+新版 QClip.app 的 MCP 已内嵌在 App 里，只读本机缓存；qclip mcp listen 仅供旧版 App 使用。
 `
 
 func cmdMCP(args []string) error {
@@ -71,8 +71,10 @@ func cmdMCPServe(args []string) error {
 	return mcpbridge.Serve(os.Stdin, os.Stdout, mcpbridge.Config{URL: cfg.URL, Token: cfg.Token})
 }
 
-// cmdMCPListen 在本机 loopback 上跑一个 HTTP MCP 反向代理，供 QClip.app
-// 这类无法/不愿让 Agent 直接 spawn CLI 的客户端使用。
+// cmdMCPListen 在本机 loopback 上跑一个 HTTP MCP 反向代理。
+//
+// 新版 QClip.app 已改为进程内 MCP（直接读本机缓存），不再调用这个命令；
+// 保留它只是为了不打断旧版 App / 自定义脚本。
 func cmdMCPListen(args []string) error {
 	fs := flag.NewFlagSet("mcp listen", flag.ContinueOnError)
 	addr := fs.String("addr", "127.0.0.1:8788", "listen address (loopback only)")

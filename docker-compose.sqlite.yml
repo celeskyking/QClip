@@ -22,6 +22,7 @@ services:
       context: .
       args:
         VERSION: ${QCLIP_VERSION:-dev}
+        REGISTRY: ${QCLIP_REGISTRY_MIRROR:-docker.m.daocloud.io}
     image: qclip:${QCLIP_VERSION:-local}
     restart: unless-stopped
     env_file:

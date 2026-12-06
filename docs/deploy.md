@@ -17,6 +17,31 @@
 - Docker Compose **v2.24+**（根 compose 用了 `env_file: required: false`）
 - 公网部署还需要一个域名，A/AAAA 记录已指向 VPS，且 80/443 可达
 
+### 镜像源
+
+国内网络直接访问 Docker Hub 经常超时 / Bad Gateway，所以 compose 默认把
+`postgres`、`alpine`、`golang`、`caddy` 指向 DaoCloud 公共镜像：
+
+```text
+docker.m.daocloud.io/library/<image>
+```
+
+海外或想用官方源时：
+
+```bash
+QCLIP_REGISTRY_MIRROR=docker.io docker compose up -d --build
+# 或写进 .env：
+# QCLIP_REGISTRY_MIRROR=docker.io
+```
+
+单独 `docker build` 时用：
+
+```bash
+docker build --build-arg REGISTRY=docker.m.daocloud.io -t qclip .
+```
+
+`qclip` 镜像本身仍然是本地构建，不走镜像仓库。
+
 ---
 
 ## 1. 快速开始（本机 / 内网）
@@ -33,7 +58,7 @@ docker compose up -d --build
 1. 建数据库表（迁移在启动时跑）
 2. 生成一把主密钥，写到数据卷的 `/data/kek`
 3. 不创建任何账号 —— 打开网页，第一个账号自动成为 owner
-4. 打开左侧「接入 Agent」：macOS 默认「App 本地桥」生成无 token 配置；其他系统用「CLI 桥」，也可切到直连 HTTP
+4. 打开左侧「接入 Agent」：macOS 默认「App 本地 MCP」（读 App 本机缓存、无 token）；其他系统用「CLI 桥」，也可切到直连 HTTP
 
 ```bash
 open http://127.0.0.1:8787
@@ -266,10 +291,10 @@ make up
 
 ```bash
 # 备份
-docker run --rm -v qclip_ctxdata:/data -v "$PWD/backups":/backup alpine \
+docker run --rm -v qclip_ctxdata:/data -v "$PWD/backups":/backup docker.m.daocloud.io/library/alpine:3.22 \
   tar czf /backup/blobs-$(date +%F).tgz -C /data blobs
 # 恢复
-docker run --rm -v qclip_ctxdata:/data -v "$PWD/backups":/backup alpine \
+docker run --rm -v qclip_ctxdata:/data -v "$PWD/backups":/backup docker.m.daocloud.io/library/alpine:3.22 \
   tar xzf /backup/blobs-$(date +%F).tgz -C /data
 ```
 
@@ -281,7 +306,7 @@ SQLite 备份（停服后拷贝，避免 WAL 写到一半）：
 docker compose -f docker-compose.sqlite.yml stop qclip
 docker run --rm \
   -v qclip_qclip-sqlite-data:/data \
-  -v "$PWD/backups":/backup alpine \
+  -v "$PWD/backups":/backup docker.m.daocloud.io/library/alpine:3.22 \
   sh -c 'cp /data/qclip.db* /backup/'
 docker compose -f docker-compose.sqlite.yml start qclip
 ```

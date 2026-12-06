@@ -21,7 +21,8 @@ case "$ARCH" in
   *) echo "unsupported arch: $ARCH" >&2; exit 1 ;;
 esac
 
-# 把 Go 版 qclip 打进 App：Agent / 本地桥都直接用它，用户不需要另外安装 CLI。
+# 把 Go 版 qclip 打进 App：给 CLI 用法保留；App 的 MCP 已改为进程内实现，
+# 不再依赖这个二进制。用户不需要另外安装 CLI。
 # CGO_ENABLED=0 让二进制保持静态，避免依赖构建机的 libc 版本。
 echo "building qclip for darwin/$GOARCH"
 (
@@ -47,11 +48,14 @@ swiftc \
   -framework ServiceManagement \
   -framework Security \
   -framework CoreImage \
+  -framework AVKit \
+  -framework AVFoundation \
   -o "$BIN" \
   Sources/*.swift
 
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp "$ROOT/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 # 版本号的唯一来源是 internal/version/version.go；CFBundleVersion 必须每次发版递增，
@@ -104,5 +108,5 @@ fi
 echo "built: $APP (version $VERSION, build $BUILD)"
 echo
 echo "安装：拖进 /Applications，然后第一次运行时授予「辅助功能」权限"
-echo "内置 qclip：$APP/Contents/MacOS/qclip（本地 MCP 桥会自动启动）"
+echo "内置 qclip：$APP/Contents/MacOS/qclip（CLI 用；App 内嵌 MCP 监听 127.0.0.1:8788）"
 echo "（系统设置 → 隐私与安全性 → 辅助功能），否则只能复制、不能自动 ⌘V。"

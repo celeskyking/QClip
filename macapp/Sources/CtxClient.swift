@@ -4,6 +4,10 @@ private struct ListResponse: Decodable {
     let items: [Item]
 }
 
+private struct ItemResponse: Decodable {
+    let item: Item
+}
+
 enum CtxError: LocalizedError {
     case badConfig(String)
     case http(Int, String)
@@ -33,6 +37,24 @@ enum CtxError: LocalizedError {
 /// 新增接口时不用重复写一遍错误处理。
 final class CtxClient {
     static let shared = CtxClient()
+
+    private let prefetchLock = NSLock()
+    private var prefetching = false
+    private var prefetchFailedAt: [String: Date] = [:]
+    /// 启动预取只补最近几条；其余靠 MCP 的按需回源，别在打开 App 时拉 50 条全文。
+    private static let prefetchLimit = 12
+
+    private let recentLock = NSLock()
+    private var recentInFlight = false
+    private var recentWaiters: [(Result<[Item], Error>) -> Void] = []
+    private var lastRecentSyncStorage: Date?
+
+    /// 最近一次成功从服务端同步列表的时间（设置页展示用）。
+    var lastRecentSyncAt: Date? {
+        recentLock.lock()
+        defer { recentLock.unlock() }
+        return lastRecentSyncStorage
+    }
 
     private let session: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -78,51 +100,27 @@ final class CtxClient {
     }
 
     var isConfigured: Bool {
-        !token.isEmpty && URL(string: baseURL) != nil
+        // 自检/CI 可以显式断网，避免继承开发机上的 CTX_TOKEN。
+        if ProcessInfo.processInfo.environment["QCLIP_OFFLINE"] == "1" { return false }
+        return !token.isEmpty && URL(string: baseURL) != nil
     }
 
-    // MARK: - 本地桥令牌
-
-    struct IssuedBridgeToken {
-        let token: String
-        let deviceID: String
-    }
-
-    /// 为本地桥签一枚只读设备令牌。App 自己的 token 需要写权限；
-    /// 如果它本身就是只读的，调用方会退回使用 App token。
-    func createReadOnlyToken(
-        name: String,
-        platform: String,
-        completion: @escaping (Result<IssuedBridgeToken, Error>) -> Void
-    ) {
-        send("POST", path: "/v1/devices", body: [
-            "name": name,
-            "platform": platform,
-            "read_only": true,
-        ]) { result in
+    /// 撤销旧版本为本地桥签发的令牌（best effort）。
+    /// 404 视为已经不存在；其他失败返回 false，让调用方下次重试。
+    func revokeDevice(_ id: String, completion: ((Bool) -> Void)? = nil) {
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        send("DELETE", path: "/v1/devices/" + encoded) { result in
             switch result {
+            case .success:
+                completion?(true)
             case .failure(let error):
-                completion(.failure(error))
-            case .success(let data):
-                struct Device: Decodable { let id: String }
-                struct Resp: Decodable {
-                    let token: String
-                    let device: Device
-                }
-                do {
-                    let r = try JSONDecoder().decode(Resp.self, from: data)
-                    completion(.success(IssuedBridgeToken(token: r.token, deviceID: r.device.id)))
-                } catch {
-                    completion(.failure(CtxError.decode(error.localizedDescription)))
+                if case CtxError.http(let code, _) = error, code == 404 {
+                    completion?(true)
+                } else {
+                    completion?(false)
                 }
             }
         }
-    }
-
-    /// 撤销上一次本地桥的令牌（best effort）。
-    func revokeDevice(_ id: String) {
-        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        send("DELETE", path: "/v1/devices/" + encoded) { _ in }
     }
 
     // MARK: - 设备码登录（浏览器批准）
@@ -348,14 +346,25 @@ final class CtxClient {
     func createEncryptedItem(
         id: String, kind: String, title: String, mime: String,
         cek: String, sha256: String, bytes: Int, blobKey: String,
-        completion: @escaping (Result<Void, Error>) -> Void
+        completion: @escaping (Result<Item, Error>) -> Void
     ) {
         let body: [String: Any] = [
             "id": id, "kind": kind, "title": title, "mime": mime,
             "cek": cek, "sha256": sha256, "bytes": bytes, "blob_key": blobKey,
         ]
         send("POST", path: "/v1/items", body: body) { result in
-            completion(result.map { _ in () })
+            switch result {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success(let data):
+                do {
+                    let item = try Self.decoder.decode(ItemResponse.self, from: data).item
+                    LocalCache.shared.upsert([item])
+                    completion(.success(item))
+                } catch {
+                    completion(.failure(CtxError.decode(error.localizedDescription)))
+                }
+            }
         }
     }
 
@@ -376,11 +385,75 @@ final class CtxClient {
 
     // MARK: - 读
 
+    /// 单飞：App 定时器、面板刷新、MCP 的 recent 刷新可能同时发生，
+    /// 只发一次请求，结果分发给所有等待者。
     func recent(limit: Int, completion: @escaping (Result<[Item], Error>) -> Void) {
+        recentLock.lock()
+        recentWaiters.append(completion)
+        if recentInFlight {
+            recentLock.unlock()
+            return
+        }
+        recentInFlight = true
+        recentLock.unlock()
+
         send("GET", path: "/v1/items?limit=\(limit)") { result in
+            var final: Result<[Item], Error>
             switch result {
-            case .success(let data): self.decodeItems(data, completion: completion)
-            case .failure(let error): completion(.failure(error))
+            case .failure(let error):
+                final = .failure(error)
+            case .success(let data):
+                final = self.decodeItemsResult(data)
+            }
+            if case .success(let items) = final {
+                LocalCache.shared.replaceRecent(items)
+                self.recentLock.lock()
+                self.lastRecentSyncStorage = Date()
+                self.recentLock.unlock()
+                self.prefetchCachedContent()
+            }
+
+            self.recentLock.lock()
+            let waiters = self.recentWaiters
+            self.recentWaiters.removeAll()
+            self.recentInFlight = false
+            self.recentLock.unlock()
+            for waiter in waiters { waiter(final) }
+        }
+    }
+
+    private func decodeItemsResult(_ data: Data) -> Result<[Item], Error> {
+        do {
+            return .success(try Self.decoder.decode(ListResponse.self, from: data).items)
+        } catch {
+            return .failure(CtxError.decode(error.localizedDescription))
+        }
+    }
+
+    struct Me {
+        let tenantID: String
+        let handle: String
+        let scopes: [String]
+    }
+
+    /// 拉当前设备所属的 tenant，用于给缓存划作用域（token 轮换不清缓存）。
+    func me(completion: @escaping (Result<Me, Error>) -> Void) {
+        send("GET", path: "/v1/me") { result in
+            switch result {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success(let data):
+                struct Resp: Decodable {
+                    let tenantId: String
+                    let handle: String
+                    let scopes: [String]
+                }
+                do {
+                    let r = try Self.decoder.decode(Resp.self, from: data)
+                    completion(.success(Me(tenantID: r.tenantId, handle: r.handle, scopes: r.scopes)))
+                } catch {
+                    completion(.failure(CtxError.decode(error.localizedDescription)))
+                }
             }
         }
     }
@@ -394,14 +467,50 @@ final class CtxClient {
         }
         send("GET", path: "/v1/items?q=\(escaped)&limit=\(limit)") { result in
             switch result {
-            case .success(let data): self.decodeItems(data, completion: completion)
+            case .success(let data):
+                self.decodeItems(data) { decoded in
+                    if case .success(let items) = decoded { LocalCache.shared.upsert(items) }
+                    completion(decoded)
+                }
             case .failure(let error): completion(.failure(error))
             }
         }
     }
 
+    /// 把本地 MCP 的读取/标记上报给服务端（更新 seen_count + 审计）。
+    /// 只是元数据写，fire-and-forget，失败不影响 Agent。
+    func reportSeen(ids: [String], action: String) {
+        guard !ids.isEmpty else { return }
+        let capped = Array(ids.prefix(50))
+        send("POST", path: "/v1/items/seen", body: ["ids": capped, "action": action]) { _ in }
+    }
+
+    /// 按 id 取单条元数据。MCP 的本地缓存未命中时用它回源。
+    func item(id: String, completion: @escaping (Result<Item, Error>) -> Void) {
+        send("GET", path: "/v1/items/\(id)") { result in
+            switch result {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success(let data):
+                do {
+                    let item = try Self.decoder.decode(ItemResponse.self, from: data).item
+                    LocalCache.shared.upsert([item])
+                    completion(.success(item))
+                } catch {
+                    completion(.failure(CtxError.decode(error.localizedDescription)))
+                }
+            }
+        }
+    }
+
     func content(id: String, completion: @escaping (Result<Data, Error>) -> Void) {
-        send("GET", path: "/v1/items/\(id)/content", completion: completion)
+        send("GET", path: "/v1/items/\(id)/content") { result in
+            if case .success(let data) = result, let item = LocalCache.shared.item(id: id) {
+                // 顺手落进本地缓存：MCP 之后读的就是这一份，不再回源。
+                LocalCache.shared.storeContent(id: id, data: data, mime: item.mime)
+            }
+            completion(result)
+        }
     }
 
     // MARK: - 写
@@ -426,7 +535,7 @@ final class CtxClient {
 
     /// 把当前剪贴板内容存进 inbox。走明文通道：App 在用户自己的机器上，
     /// 传输有 TLS，服务端收到即加密。
-    func capture(text: String, sourceApp: String, completion: @escaping (Result<Void, Error>) -> Void) {
+    func capture(text: String, sourceApp: String, completion: @escaping (Result<Item, Error>) -> Void) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let firstLine = trimmed.split(separator: "\n").first.map(String.init) ?? "剪贴板"
         let isLink = trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://")
@@ -438,7 +547,73 @@ final class CtxClient {
             "source_url": isLink ? trimmed : "",
         ]
         send("POST", path: "/v1/items", body: body) { result in
-            completion(result.map { _ in () })
+            switch result {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success(let data):
+                do {
+                    let item = try Self.decoder.decode(ItemResponse.self, from: data).item
+                    LocalCache.shared.upsert([item])
+                    LocalCache.shared.storeContent(id: item.id, data: Data(text.utf8), mime: item.mime)
+                    completion(.success(item))
+                } catch {
+                    completion(.failure(CtxError.decode(error.localizedDescription)))
+                }
+            }
         }
+    }
+
+    // MARK: - 本地缓存补齐
+
+    /// 列表拿到后，把最近还没缓存正文的文本条目补进本地缓存。
+    /// 预取只覆盖最近 12 条；更旧的条目由 MCP 的按需回源补齐。
+    private func prefetchCachedContent() {
+        prefetchLock.lock()
+        if prefetching { prefetchLock.unlock(); return }
+        prefetching = true
+        let now = Date()
+        // 只看最近 12 条，避免几轮同步之后把 50 条历史正文也慢慢全拉下来。
+        let ids = LocalCache.shared.recent(limit: Self.prefetchLimit)
+            .filter { $0.isTextLike && !$0.hasContent && $0.bytes <= Int64(LocalCache.maxTextContent) }
+            .map { $0.id }
+            .filter { id in
+                if let failedAt = prefetchFailedAt[id], now.timeIntervalSince(failedAt) < 600 {
+                    return false
+                }
+                return true
+            }
+        prefetchLock.unlock()
+
+        guard !ids.isEmpty else {
+            finishPrefetch()
+            return
+        }
+        let group = DispatchGroup()
+        let semaphore = DispatchSemaphore(value: 2)
+        for id in ids {
+            group.enter()
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                guard let self else { group.leave(); return }
+                semaphore.wait()
+                self.content(id: id) { result in
+                    if case .failure = result {
+                        self.prefetchLock.lock()
+                        self.prefetchFailedAt[id] = Date()
+                        self.prefetchLock.unlock()
+                    }
+                    semaphore.signal()
+                    group.leave()
+                }
+            }
+        }
+        group.notify(queue: .global(qos: .utility)) { [weak self] in
+            self?.finishPrefetch()
+        }
+    }
+
+    private func finishPrefetch() {
+        prefetchLock.lock()
+        prefetching = false
+        prefetchLock.unlock()
     }
 }

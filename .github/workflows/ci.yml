@@ -93,6 +93,9 @@ jobs:
       - name: Swift/Go update signature self-check
         run: make update-selftest
 
+      - name: Local MCP self-check
+        run: make mcp-local-check
+
       - name: Build app + DMG
         run: make dmg
 

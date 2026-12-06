@@ -165,16 +165,69 @@ enum UpdateCore {
         }
     }
 
-    /// 语义化版本比较：只认数字段，缺失的段按 0 处理。
+    /// 语义化版本比较：主版本数字段缺失按 0；同主版本时按 semver 规则比较
+    /// 预发布标识（`0.3.0-rc.1` < `0.3.0`），build metadata 忽略。
     /// 返回 -1 / 0 / 1，和 strings.Compare 的直觉保持一致。
     static func compareVersions(_ lhs: String, _ rhs: String) -> Int {
-        let left = lhs.split(separator: ".").map { Int($0) ?? 0 }
-        let right = rhs.split(separator: ".").map { Int($0) ?? 0 }
-        let count = max(left.count, right.count)
+        let left = splitVersion(lhs)
+        let right = splitVersion(rhs)
+
+        let count = max(left.core.count, right.core.count)
         for index in 0..<count {
-            let a = index < left.count ? left[index] : 0
-            let b = index < right.count ? right[index] : 0
+            let a = index < left.core.count ? left.core[index] : 0
+            let b = index < right.core.count ? right.core[index] : 0
             if a != b { return a < b ? -1 : 1 }
+        }
+
+        switch (left.pre, right.pre) {
+        case (nil, nil):
+            return 0
+        case (nil, _):
+            return 1
+        case (_, nil):
+            return -1
+        case let (leftPre?, rightPre?):
+            return comparePrerelease(leftPre, rightPre)
+        }
+    }
+
+    private static func splitVersion(_ version: String) -> (core: [Int], pre: [String]?) {
+        // build metadata（+ 之后）不参与比较。
+        let withoutBuild = version.split(separator: "+", maxSplits: 1, omittingEmptySubsequences: false).first
+            .map(String.init) ?? version
+        let pieces = withoutBuild.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        let core = String(pieces.first ?? "")
+            .split(separator: ".", omittingEmptySubsequences: false)
+            .map { Int($0) ?? 0 }
+        let pre: [String]?
+        if pieces.count == 2, !pieces[1].isEmpty {
+            pre = pieces[1].split(separator: ".").map(String.init)
+        } else {
+            pre = nil
+        }
+        return (core, pre)
+    }
+
+    private static func comparePrerelease(_ lhs: [String], _ rhs: [String]) -> Int {
+        let count = max(lhs.count, rhs.count)
+        for index in 0..<count {
+            guard index < lhs.count else { return -1 }
+            guard index < rhs.count else { return 1 }
+            let a = lhs[index]
+            let b = rhs[index]
+            let an = Int(a)
+            let bn = Int(b)
+            switch (an, bn) {
+            case let (x?, y?):
+                if x != y { return x < y ? -1 : 1 }
+            case (_?, nil):
+                // 数字标识低于字母标识。
+                return -1
+            case (nil, _?):
+                return 1
+            default:
+                if a != b { return a < b ? -1 : 1 }
+            }
         }
         return 0
     }

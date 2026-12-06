@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="QClip">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5B57D1"/>
+      <stop offset="1" stop-color="#2B2A7A"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#g)"/>
+  <g transform="rotate(10 30 35)" opacity=".28">
+    <rect x="17" y="19" width="21" height="29" rx="4" fill="#fff"/>
+  </g>
+  <g transform="rotate(-4 33 34)">
+    <rect x="22" y="18" width="22" height="30" rx="4" fill="#FCFBF8"/>
+    <circle cx="33" cy="17.5" r="5.2" fill="none" stroke="#FF7A6E" stroke-width="3.2"/>
+    <line x1="36.3" y1="20.8" x2="39.2" y2="23.8" stroke="#FF7A6E" stroke-width="3.2" stroke-linecap="round"/>
+    <rect x="26" y="28" width="13" height="2.2" rx="1.1" fill="#5B57D1"/>
+    <rect x="26" y="33" width="9" height="2.2" rx="1.1" fill="#5B57D1" opacity=".55"/>
+    <rect x="26" y="38" width="11" height="2.2" rx="1.1" fill="#5B57D1" opacity=".35"/>
+  </g>
+</svg>

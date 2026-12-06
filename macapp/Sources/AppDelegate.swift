@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKeyLabel: NSMenuItem!
     private var watchItem: NSMenuItem!
     private var autoUpdateItem: NSMenuItem?
+    private var cacheRefreshTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         FileLog.write("launch bundle=\(Bundle.main.bundlePath) trusted=\(Paster.isTrusted ? 1 : 0)")
@@ -19,15 +20,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.restartWatcherIfNeeded()
             self?.panelController.show()
             LocalBridge.shared.sync()
+            self?.startCacheRefresh()
         }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
-            button.image = NSImage(
-                systemSymbolName: "doc.on.clipboard",
-                accessibilityDescription: "QClip"
-            )
+            let icon = StatusIcon.image()
+            icon.accessibilityDescription = "QClip"
+            button.image = icon
             button.image?.isTemplate = true
+            button.imageScaling = .scaleProportionallyDown
             button.toolTip = "QClip  ·  ⌥⌘V"
         }
         statusItem.menu = buildStatusMenu()
@@ -62,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         restartWatcherIfNeeded()
         LocalBridge.shared.sync()
+        startCacheRefresh()
 
         registerHotkey()
 
@@ -112,7 +115,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
     func applicationWillTerminate(_ notification: Notification) {
+        cacheRefreshTimer?.invalidate()
         LocalBridge.shared.stop()
+    }
+
+    /// App 的后台同步：把最近的列表与文本正文补进本地缓存，供 MCP 直接读。
+    /// 这只是 App 自己的同步节奏（MCP 工具本身不访问网络）；没配置服务器时不做。
+    private func startCacheRefresh() {
+        cacheRefreshTimer?.invalidate()
+        cacheRefreshTimer = nil
+        guard CtxClient.shared.isConfigured else { return }
+        CtxClient.shared.recent(limit: 60) { _ in }
+        let timer = Timer(timeInterval: 60, repeats: true) { _ in
+            guard CtxClient.shared.isConfigured else { return }
+            CtxClient.shared.recent(limit: 60) { _ in }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        cacheRefreshTimer = timer
     }
 
     private func registerHotkey() {

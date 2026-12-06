@@ -86,6 +86,12 @@ struct UpdateCoreCheck {
             expect(UpdateCore.compareVersions("1.0", "1.0.0") == 0, "1.0 should equal 1.0.0")
             expect(UpdateCore.compareVersions("0.2.0", "0.2.1") == -1, "0.2.0 should be older than 0.2.1")
             expect(UpdateCore.compareVersions("2.0.0", "10.0.0") == -1, "2.0.0 should be older than 10.0.0")
+            expect(UpdateCore.compareVersions("0.3.0-rc.1", "0.3.0") == -1, "rc should be older than final")
+            expect(UpdateCore.compareVersions("0.3.0", "0.3.0-rc.1") == 1, "final should be newer than rc")
+            expect(UpdateCore.compareVersions("0.3.0-rc.2", "0.3.0-rc.1") == 1, "rc.2 should be newer than rc.1")
+            expect(UpdateCore.compareVersions("0.3.0-rc.1", "0.3.0-rc.1") == 0, "same rc should compare equal")
+            expect(UpdateCore.compareVersions("0.3.0-beta.1", "0.3.0-rc.1") == -1, "beta should be older than rc")
+            expect(UpdateCore.compareVersions("0.3.0-rc.1", "0.3.0-rc.1+build.9") == 0, "build metadata is ignored")
 
             // 5. 最低系统版本判断。
             let modern = OperatingSystemVersion(majorVersion: 14, minorVersion: 0, patchVersion: 0)

@@ -64,6 +64,7 @@ help:
 	@echo "  make release-local BASE_URL=...     publish to a static directory"
 	@echo "  make release-s3 S3=... BASE_URL=... publish to S3/R2"
 	@echo "  make update-selftest  Go signing <-> Swift verifier cross-check"
+	@echo "  make mcp-local-check  App 内嵌 MCP + 本地缓存端到端自检"
 	@echo ""
 	@echo "检查:"
 	@echo "  make check         local CI: gofmt + vet + go test + update-selftest + bash -n"
@@ -133,6 +134,10 @@ release-s3:
 # Go 签名 ↔ Swift 验签的交叉自检，不需要启动 App。
 update-selftest:
 	./scripts/update-selfcheck.sh
+
+# App 内嵌 MCP 读本机缓存，不需要 GUI / 服务端。
+mcp-local-check:
+	./scripts/mcp-local-check.sh
 
 # 本地跑一遍 CI 会跑的检查（数据库测试没有 CTX_TEST_DSN 时会自动跳过，
 # 想连库跑完整版用 make test）。CI 里同一套逻辑见 .github/workflows/ci.yml。

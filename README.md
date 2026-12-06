@@ -6,7 +6,7 @@
 
 手机上刷到的东西先落进这里，之后任何 agent（Claude Code、Codex、手机上的 agent）都能通过 MCP 按 id 读走，不用再复制粘贴。超过 7 天没被保留的内容自动消失，显式 promote 的才会长期留下并进入后续的索引与摘要。
 
-状态：M0–M2.5 已实现（捕获 / 时间线与遗忘 / BM25 检索 / 共享 / 邀请制登录 / 管理台 / 对象存储配置）；数据库支持 Postgres 与 SQLite。当前版本 **0.2.0**，变更见 [CHANGELOG.md](CHANGELOG.md)。
+状态：M0–M2.5 已实现（捕获 / 时间线与遗忘 / BM25 检索 / 共享 / 邀请制登录 / 管理台 / 对象存储配置）；数据库支持 Postgres 与 SQLite。当前版本 **0.3.0-rc.1**（0.3.0 候选版），变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 [![CI](https://github.com/celeskyking/QClip/actions/workflows/ci.yml/badge.svg)](https://github.com/celeskyking/QClip/actions/workflows/ci.yml)
 设计文档：[docs/prd.md](docs/prd.md)、[docs/spec-v1.md](docs/spec-v1.md)、[原型](prototype/index.html)。
@@ -57,13 +57,14 @@ open http://127.0.0.1:8787       # 首次打开创建管理员
 ```
 
 - PostgreSQL 与服务端都在容器里，迁移在启动时自动执行
+- 镜像默认走国内 DaoCloud 源（`docker.m.daocloud.io`）；海外/官方源：`QCLIP_REGISTRY_MIRROR=docker.io make up`
 - 个人使用可以改用 SQLite 单容器：`docker compose -f docker-compose.sqlite.yml up -d --build`
 - 首次启动自动生成主密钥到数据卷 `/data/kek`（丢失即无法解密，备份方式见部署文档）
 - 默认只监听 `127.0.0.1:8787`；局域网访问设 `QCLIP_BIND=0.0.0.0:8787`
-- 网页「接入 Agent」默认生成 App/CLI 本地桥配置（Agent 配置里没有 token），也可切换直连 HTTP
+- 网页「接入 Agent」默认生成 App 本地 MCP 配置（本地优先、未命中由 App 代取、无 token），也可切换 CLI 桥 / 直连 HTTP
 - 公网部署用 `deploy/docker-compose.prod.yml`：Caddy 自动 TLS，只暴露 80/443
 
-> App 本地桥需要 macOS 版 QClip.app；CLI 桥需要在 Agent 所在机器安装 `qclip` 二进制。QClip 服务端本身仍然可以只用 Docker 跑。
+> App 本地 MCP 需要 macOS 版 QClip.app；CLI 桥需要在 Agent 所在机器安装 `qclip` 二进制。QClip 服务端本身仍然可以只用 Docker 跑。
 
 完整说明（主密钥、升级、备份恢复、排错）：[docs/deploy.md](docs/deploy.md)。
 
@@ -201,13 +202,16 @@ open "dist/QClip.app"
 
 用法三步：**⌥⌘V 唤起 → ↑↓ 选 → ↩ 直接粘进前台 App**。
 
+预览里图片可以双指 / 按钮缩放、双击切换 1:1；视频和语音直接播放；PDF 等
+文件类型显示文件卡片，不再把二进制解码成乱码。
+
 ### 键盘
 
 | 键 | 作用 |
 |---|---|
 | `↑` `↓` | 选择 |
 | `↩` | 粘贴到刚才那个 App |
-| `→` | 预览全文 / 图片（`←` 返回） |
+| `→` | 预览全文 / 图片 / 视频 / 语音（`←` 返回） |
 | `⌘C` | 只复制，不粘贴 |
 | `⌘P` | 保留（跳过 7 天 TTL） |
 | `⌫` | 删除（搜索框为空时） |
@@ -343,6 +347,9 @@ qclip token alice-mac --tenant alice
 ### 界面
 
 - **Web**：顶部三个标签——全部 / 共享给我 / 审计；每条内容可「分享」。
+- **预览**：检查器里的图片点开就是全屏大图（滚轮 / 双指 / 按钮缩放、拖动平移、
+  双击复位）；视频、音频和文本也能在同一个大窗里播放或阅读，窄屏选中条目时
+  检查器会以右侧抽屉打开。
 - **审计**：`GET /v1/audit` 回答"谁读过我的东西、我的 agent 访问了什么"。
 
 ## 时间线与遗忘
@@ -398,10 +405,12 @@ https://<你的域名>/
 
 三种方式，网页左侧「接入 Agent」都能生成：
 
-**App 本地桥（macOS，推荐）**：装 QClip.app，App 自动在 `127.0.0.1:8788` 起桥。
-首次使用在 App 设置里点「浏览器登录…」，扫码或打开浏览器确认设备码；令牌存
-macOS Keychain，自动更新后仍保留。设置页会显示桥状态并支持一键复制 Agent 配置。
-Agent 配置里没有 token、没有 qclip 路径：
+**App 本地 MCP（macOS，推荐）**：装 QClip.app，MCP 服务直接运行在 App 进程内。
+它以 App 的本地加密缓存为主（最近 50 条；App 启动后与每 60 秒静默同步列表，捕获、刷新、
+预览/粘贴经过时补齐文本正文）。**本地命中直接读缓存；未命中时由 App 用自己已登录的凭据
+向服务端取，Agent 不需要 token、也看不到服务器地址；离线时退回缓存。**
+本地 MCP 不校验 token（只绑 loopback，和系统剪贴板的信任边界一致）；Agent 配置里
+没有 token、没有 qclip 路径：
 
 ```bash
 claude mcp add --transport http qclip http://127.0.0.1:8788/mcp
@@ -425,7 +434,7 @@ qclip mcp-config
 ```
 
 > 网页无法读取你电脑上的文件；卡片上的「服务器已检测」只代表 QClip
-> **服务器本机**装了对应 CLI。App 本地桥看 App 是否在运行；CLI 桥看
+> **服务器本机**装了对应 CLI。App 本地 MCP 看 App 是否在运行；CLI 桥看
 > `qclip mcp status`。
 
 各客户端的位置、格式与排错见 [docs/agent-setup.md](docs/agent-setup.md)。
@@ -441,10 +450,13 @@ agent 会先调 `recent` 拿索引卡，再用 `get` 读正文。这条路径刻
 | 工具 | 作用 |
 |---|---|
 | `recent` | 最近捕获的索引卡（无正文） |
-| `get` | 按 id 读内容，单次最多 8KB，超出给 cursor |
-| `search` | BM25 检索标题与正文 |
-| `materialize` | 取一个 5 分钟有效的下载链接 |
-| `mark_seen` | 标记已读，只影响 `already_read` |
+| `get` | 按 id 读内容，单次最多 8KB，超出给 cursor（本地优先，未命中由 App 回源） |
+| `search` | 关键词检索（App 本地模式先搜缓存，再通过 App 调服务端；CLI / 直连直接走服务端 BM25） |
+| `materialize` | 取一个 5 分钟有效的下载链接（App 本地模式由本机 127.0.0.1 提供；未缓存时先由 App 回源） |
+| `mark_seen` | 标记已读（本地缓存 + 在线时尽力回写服务端 `seen_count` / 审计） |
+
+> App 本地 MCP 对未命中条目会由 App 回源；回源失败后冷却 30 秒。离线时只能读缓存。
+> 可在 App 设置里关闭「允许 MCP 回源」；本地读取/标记会在线时尽力上报服务端审计。
 
 ## 手机捕获（iOS 快捷指令）
 
@@ -478,12 +490,13 @@ cmd/qclip-release  发布工具：生成密钥、签名更新清单
 internal/server    服务端子命令（serve / token / owner / passwd / tenant / reindex / sweep）
 internal/cli       客户端子命令（put / recent / get / pull / copy / thread / share / mcp-config）
 internal/agent     Agent 接入配置生成（Claude / Codex / Trae / DSH / Pi 等）
-internal/mcpbridge 本地 MCP 桥
+internal/mcpbridge 本地 MCP 转发桥（旧版 App / CLI 兼容）
 internal/envelope  三层信封加密
 internal/store     唯一接触数据库的层（Postgres / SQLite）；所有查询强制 tenant_id
 internal/httpapi   REST 门面
 internal/web       内嵌 Web UI
 internal/mcp       手写 JSON-RPC，兼容 2025-03 至 2026-07 的协议版本
+macapp/Sources     菜单栏 App；LocalCache / LocalMCPServer 是内嵌的本机 MCP
 internal/blob      密文存储（本地目录 / S3，可运行时切换）
 internal/release   更新清单格式、Ed25519 签名与校验
 internal/sign      短时下载链接
@@ -524,7 +537,7 @@ make prod-up                         # 或 docker compose -f deploy/docker-compo
 
 ```bash
 make check
-make release-github ARGS='--notes-file docs/releases/0.2.0.md'
+make release-github ARGS='--notes-file docs/releases/0.3.0-rc.1.md'
 ```
 
 一次发布包含：
@@ -533,6 +546,7 @@ make release-github ARGS='--notes-file docs/releases/0.2.0.md'
 - `QClip-<version>-<arch>.zip` + `latest.json`：自动更新
 - `qclip-<version>-linux-amd64.tar.gz` / `qclip-<version>-linux-arm64.tar.gz`：服务端
 - `SHA256SUMS`，以及 CI 推送的 `ghcr.io/celeskyking/qclip:<version>` 多架构镜像
+  （只有稳定版才额外打 `:latest`，RC 不会覆盖 latest）
 
 发布说明放 `docs/releases/<version>.md`，历史变更记在 [CHANGELOG.md](CHANGELOG.md)；
 发版流程、密钥、公证细节见 [docs/update.md](docs/update.md)。

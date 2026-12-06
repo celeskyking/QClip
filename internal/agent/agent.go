@@ -17,7 +17,7 @@ import (
 	"strings"
 )
 
-// LocalBridgePort 是 QClip.app 内置本地桥的固定端口。
+// LocalBridgePort 是 QClip.app 内置本地 MCP 的固定端口。
 const LocalBridgePort = "8788"
 
 // 支持的目标 ID。custom 不绑定具体客户端，给用户自己粘贴。
@@ -631,8 +631,8 @@ func ConfigPaths() map[string]string {
 	}
 }
 
-// BuildLocal 生成"QClip.app 本地桥"的配置：App 在 127.0.0.1:8788 上代理到
-// 远端 server，Agent 只连这个 loopback URL，配置里没有 token。
+// BuildLocal 生成"QClip.app 本地 MCP"的配置：App 在 127.0.0.1:8788 上直接读
+// 本机加密缓存，不访问 server；Agent 只连这个 loopback URL，配置里没有 token。
 func BuildLocal(id, port, goos string) (Connection, bool) {
 	t, ok := Lookup(id)
 	if !ok {
@@ -650,7 +650,7 @@ func BuildLocal(id, port, goos string) (Connection, bool) {
 		conn.Steps = []Step{
 			{
 				Title:       "方式一：Claude Code CLI（推荐）",
-				Description: "本地桥不需要 header；只要 QClip.app 在运行。",
+				Description: "不需要 header；只要 QClip.app 在运行，读的就是本机缓存。",
 				Language:    "shell",
 				Code:        "claude mcp add --transport http qclip " + localURL,
 			},
@@ -667,7 +667,7 @@ func BuildLocal(id, port, goos string) (Connection, bool) {
 		conn.Steps = []Step{
 			{
 				Title:       "注册本地 HTTP server",
-				Description: "不需要 bearer token；QClip.app 负责加认证。",
+				Description: "不需要 bearer token；QClip.app 直接读本机缓存。",
 				Language:    "shell",
 				Code:        "codex mcp add qclip --url " + localURL,
 			},
@@ -727,7 +727,7 @@ func BuildLocal(id, port, goos string) (Connection, bool) {
 		conn.Steps = []Step{
 			{
 				Title:       "注册本地 HTTP server",
-				Description: "不需要 token；QClip.app 在后台代理。",
+				Description: "不需要 token；QClip.app 直接读本机缓存。",
 				Language:    "shell",
 				Code:        "pi mcp add qclip --url " + localURL,
 			},
@@ -752,8 +752,10 @@ func BuildLocal(id, port, goos string) (Connection, bool) {
 	}
 
 	conn.Notes = []string{
-		"需要 QClip.app 正在运行（登录自启时自动可用）；App 退出后桥停止。",
-		"桥只监听 127.0.0.1:8788，不会暴露到局域网或公网。",
+		"需要 QClip.app 正在运行（登录自启时自动可用）；App 退出后 MCP 服务停止。",
+		"MCP 本地优先：命中直接读 App 的本地加密缓存（最近 50 条，正文按需补齐）；" +
+			"未命中由 App 用已登录凭据回源，Agent 不接触 token；离线时退回缓存。",
+		"只监听 127.0.0.1:8788，不会暴露到局域网或公网。",
 	}
 	return conn, true
 }

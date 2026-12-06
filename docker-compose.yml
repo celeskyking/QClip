@@ -26,7 +26,7 @@ x-logging: &default-logging
 
 services:
   db:
-    image: postgres:17-alpine
+    image: ${QCLIP_REGISTRY_MIRROR:-docker.m.daocloud.io}/library/postgres:17-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: ctx
@@ -50,6 +50,7 @@ services:
       context: .
       args:
         VERSION: ${QCLIP_VERSION:-dev}
+        REGISTRY: ${QCLIP_REGISTRY_MIRROR:-docker.m.daocloud.io}
     image: qclip:${QCLIP_VERSION:-local}
     restart: unless-stopped
     depends_on:

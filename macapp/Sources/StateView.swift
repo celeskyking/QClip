@@ -4,27 +4,38 @@ import Cocoa
 ///
 /// 这类画面最容易被忽略，而它恰恰决定了"这像不像一个产品"：
 /// 一个没有任何提示的空白面板，用户会以为坏了。
+/// 现在空状态会请出 Q 宝，根据场景换成开心 / 想睡 / 担心的表情。
 final class StateView: NSView {
 
     private let iconView = NSImageView()
+    private let mascotView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField(wrappingLabelWithString: "")
     private let actionButton = NSButton()
     private var action: (() -> Void)?
+    private let showsMascot: Bool
 
-    init(symbol: String, title: String, subtitle: String,
+    init(symbol: String = "", mood: MascotMood? = nil, title: String, subtitle: String,
          actionTitle: String? = nil, action: (() -> Void)? = nil) {
-        super.init(frame: .zero)
+        self.showsMascot = mood != nil
         self.action = action
+        super.init(frame: .zero)
+
+        if let mood {
+            mascotView.image = Mascot.image(mood: mood, size: 78)
+            mascotView.imageScaling = .scaleProportionallyUpOrDown
+            addSubview(mascotView)
+        }
 
         iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 26, weight: .regular))
+            .withSymbolConfiguration(.init(pointSize: 28, weight: .regular))
         iconView.contentTintColor = .tertiaryLabelColor
         iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.isHidden = showsMascot
         addSubview(iconView)
 
         titleLabel.stringValue = title
-        titleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
         titleLabel.textColor = .secondaryLabelColor
         titleLabel.alignment = .center
         addSubview(titleLabel)
@@ -60,18 +71,22 @@ final class StateView: NSView {
         let width = bounds.width
         let centerX = width / 2
 
-        let iconY = bounds.height / 2 + 34
-        iconView.frame = NSRect(x: centerX - 16, y: iconY, width: 32, height: 32)
-        titleLabel.frame = NSRect(x: 40, y: iconY - 30, width: width - 80, height: 20)
+        let iconY = bounds.height / 2 + (showsMascot ? 44 : 34)
+        let iconSize: CGFloat = showsMascot ? 78 : 32
+        mascotView.frame = NSRect(x: centerX - iconSize / 2, y: iconY,
+                                  width: iconSize, height: iconSize)
+        iconView.frame = NSRect(x: centerX - 16, y: iconY + 1, width: 32, height: 32)
+
+        titleLabel.frame = NSRect(x: 40, y: iconY - 36, width: width - 80, height: 20)
 
         let textWidth = min(width - 96, 360)
         let subHeight = subtitleLabel.sizeThatFits(NSSize(width: textWidth, height: 200)).height
-        subtitleLabel.frame = NSRect(x: centerX - textWidth / 2, y: iconY - 34 - subHeight,
+        subtitleLabel.frame = NSRect(x: centerX - textWidth / 2, y: iconY - 40 - subHeight,
                                      width: textWidth, height: subHeight)
 
         if !actionButton.isHidden {
-            actionButton.frame = NSRect(x: centerX - 50, y: subtitleLabel.frame.minY - 40,
-                                        width: 100, height: 26)
+            actionButton.frame = NSRect(x: centerX - 52, y: subtitleLabel.frame.minY - 42,
+                                        width: 104, height: 26)
         }
     }
 }

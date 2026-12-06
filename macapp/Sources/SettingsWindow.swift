@@ -14,9 +14,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let loginButton = NSButton()
     private let bridgeLabel = NSTextField(labelWithString: "")
     private let copyBridgeButton = NSButton()
+    private let clearCacheButton = NSButton()
     private let resultLabel = NSTextField(labelWithString: "")
     private let launchCheckbox = NSButton(checkboxWithTitle: "登录时自动启动", target: nil, action: nil)
     private let watchCheckbox = NSButton(checkboxWithTitle: "自动捕获剪贴板", target: nil, action: nil)
+    private let remoteCheckbox = NSButton(checkboxWithTitle: "允许 MCP 回源（本地未命中时由 App 向服务器取）", target: nil, action: nil)
     private lazy var recorder = HotkeyRecorderView(spec: HotkeySpec.load())
 
     private static let labelWidth: CGFloat = 76
@@ -170,7 +172,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         stack.addArrangedSubview(testRow)
         testRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
-        // 本地桥状态：Agent 配置只包含 localhost URL，不含 token。
+        // 本地 MCP 状态：Agent 配置只包含 localhost URL，不含 token。
         bridgeLabel.font = .systemFont(ofSize: 11.5)
         bridgeLabel.textColor = .secondaryLabelColor
         bridgeLabel.lineBreakMode = .byTruncatingTail
@@ -179,10 +181,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         copyBridgeButton.bezelStyle = .rounded
         copyBridgeButton.target = self
         copyBridgeButton.action = #selector(copyAgentConfig)
-        let bridgeRow = row([label("本地桥", width: Self.labelWidth), bridgeLabel, copyBridgeButton], spacing: 8)
+        clearCacheButton.title = "清空缓存"
+        clearCacheButton.bezelStyle = .rounded
+        clearCacheButton.target = self
+        clearCacheButton.action = #selector(clearLocalCache)
+        let bridgeRow = row([label("本地 MCP", width: Self.labelWidth), bridgeLabel, clearCacheButton, copyBridgeButton], spacing: 8)
         stack.addArrangedSubview(bridgeRow)
         bridgeRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        let bridgeHint = hint("Agent 配置固定为 http://127.0.0.1:8788/mcp；桥只监听本机，不需要 token。")
+        let bridgeHint = hint("Agent 配置固定为 http://127.0.0.1:8788/mcp；本地缓存优先，未命中时由 App 用已登录凭据向服务器取，Agent 不接触 token。离线时只读缓存。关闭下方「允许 MCP 回源」后只读本机缓存。")
         let bridgeHintIndent = NSView()
         bridgeHintIndent.widthAnchor.constraint(equalToConstant: Self.labelWidth).isActive = true
         let bridgeHintRow = row([bridgeHintIndent, bridgeHint], spacing: 0)
@@ -203,6 +209,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         watchCheckbox.action = #selector(toggleWatch)
         watchCheckbox.font = .systemFont(ofSize: 12)
         stack.addArrangedSubview(watchCheckbox)
+
+        remoteCheckbox.target = self
+        remoteCheckbox.action = #selector(toggleRemote)
+        remoteCheckbox.font = .systemFont(ofSize: 12)
+        stack.addArrangedSubview(remoteCheckbox)
 
         let watchHint = hint("验证码、卡号、私钥、密码管理器写入的内容会在本地被丢弃，不会上传。")
         let hintIndent = NSView()
@@ -267,6 +278,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             launchCheckbox.isEnabled = false
         }
         watchCheckbox.state = ClipboardWatcher.shared.isEnabled ? .on : .off
+        remoteCheckbox.state = ((UserDefaults.standard.object(forKey: "ctx.mcp.remote") as? Bool) ?? true) ? .on : .off
     }
 
     func refreshFromStore() {
@@ -343,6 +355,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         resultLabel.textColor = .systemGreen
     }
 
+    @objc private func clearLocalCache() {
+        let alert = NSAlert()
+        alert.messageText = "清空本地 MCP 缓存？"
+        alert.informativeText = "只删除本机副本，服务器数据不受影响。如果「允许 MCP 回源」开着，Agent 仍可通过 App 回源读取；要彻底断开，请退出 App 或撤销服务器设备令牌。"
+        alert.addButton(withTitle: "清空")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        LocalCache.shared.clear()
+        reloadBridgeStatus()
+        resultLabel.stringValue = "本地 MCP 缓存已清空"
+        resultLabel.textColor = .secondaryLabelColor
+    }
+
     private func reloadBridgeStatus() {
         bridgeLabel.stringValue = LocalBridge.shared.statusText
         switch LocalBridge.shared.status {
@@ -364,6 +389,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         AppSettings.onWatchChange?(enabled)
         resultLabel.stringValue = enabled ? "已开启自动捕获" : "已关闭自动捕获"
         resultLabel.textColor = .secondaryLabelColor
+    }
+
+    @objc private func toggleRemote() {
+        let enabled = remoteCheckbox.state == .on
+        UserDefaults.standard.set(enabled, forKey: "ctx.mcp.remote")
+        resultLabel.stringValue = enabled ? "已允许 MCP 回源" : "已关闭 MCP 回源，本地未命中会报错"
+        resultLabel.textColor = .secondaryLabelColor
+        reloadBridgeStatus()
     }
 
     @objc private func testConnection() {

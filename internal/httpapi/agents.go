@@ -146,7 +146,7 @@ func normalizeAgentOS(v string) string {
 	return runtime.GOOS
 }
 
-// handleAgentAppConfig 返回 QClip.app 内置本地桥的配置；不签发 token。
+// handleAgentAppConfig 返回 QClip.app 内置本地 MCP 的配置；读本机缓存，不签发 token。
 func (s *Server) handleAgentAppConfig(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	conn, ok := agent.BuildLocal(id, agent.LocalBridgePort, normalizeAgentOS(r.URL.Query().Get("os")))
@@ -157,7 +157,7 @@ func (s *Server) handleAgentAppConfig(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, map[string]any{"connection": conn})
 }
 
-// handleAgentBridgeLogin 给"本地桥"签发唯一的一枚只读 token，并生成登录命令。
+// handleAgentBridgeLogin 给 CLI 桥签发唯一的一枚只读 token，并生成登录命令。
 // 页面只显示一次；之后所有 Agent 通过 qclip mcp serve 复用它。
 func (s *Server) handleAgentBridgeLogin(w http.ResponseWriter, r *http.Request) {
 	p := principalOf(r)

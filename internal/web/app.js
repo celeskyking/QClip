@@ -11,6 +11,62 @@
   const CSRF = { "X-Ctx-Csrf": "1" };
   const H = 3600e3, D = 24 * H;
 
+  // ---------------- 主题 ----------------
+  //
+  // theme.js 已经在样式表之前把保存的主题挂到 <html data-theme> 上；
+  // 这里负责同步两个下拉框、logo、favicon 和 meta theme-color。
+  const THEME_KEY = "qclip.theme";
+  const THEMES = ["q", "minimal", "dark"];
+  const THEME_COLORS = { q: "#7c6bff", minimal: "#f7f7f5", dark: "#14121b" };
+
+  function logoForTheme(theme) {
+    return theme === "minimal" ? "/logo-minimal.svg" : "/logo.svg";
+  }
+
+  // 行内小图标用同一套 Lucide sprite，避免 emoji 在不同系统上长得不一样。
+  function lucideIcon(name, className) {
+    return `<svg class="${className}" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+  }
+
+  function kindIcon(kind) {
+    const allowed = ["text", "link", "file", "image", "note"];
+    const key = allowed.includes(kind) ? kind : "text";
+    return lucideIcon("kind-" + key, "kind-ico");
+  }
+
+  function currentTheme() {
+    const theme = document.documentElement.getAttribute("data-theme");
+    return THEMES.includes(theme) ? theme : "q";
+  }
+
+  function applyTheme(theme, persist = true) {
+    if (!THEMES.includes(theme)) theme = "q";
+    document.documentElement.setAttribute("data-theme", theme);
+    if (persist) {
+      try { localStorage.setItem(THEME_KEY, theme); } catch (e) { /* 忽略 */ }
+    }
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", THEME_COLORS[theme]);
+    const logo = logoForTheme(theme);
+    for (const id of ["favicon", "appleIcon"]) {
+      const el = document.getElementById(id);
+      if (el) el.setAttribute("href", logo);
+    }
+    document.querySelectorAll("img[data-logo]").forEach((img) => {
+      if (img.getAttribute("src") !== logo) img.setAttribute("src", logo);
+    });
+    document.querySelectorAll("#themeSelect, #themeSelectFloating").forEach((sel) => {
+      sel.value = theme;
+    });
+  }
+
+  function initTheme() {
+    applyTheme(currentTheme(), false);
+    document.querySelectorAll("#themeSelect, #themeSelectFloating").forEach((sel) => {
+      sel.addEventListener("change", () => applyTheme(sel.value));
+    });
+  }
+
   const state = {
     authed: false,
     view: "timeline",
@@ -116,6 +172,35 @@
       ratio,
       color: ratio > 0.5 ? "var(--accent)" : "var(--amber)",
     };
+  }
+
+  // ---------------- 预览类型 ----------------
+
+  const VIDEO_EXT = /\.(mp4|m4v|mov|webm|ogv|avi|mkv)$/i;
+  const AUDIO_EXT = /\.(mp3|m4a|aac|wav|flac|oga|opus|ogg|aiff?)$/i;
+  const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|heic|heif|svg|bmp|tiff?)$/i;
+
+  function contentURL(item) {
+    return "/v1/items/" + encodeURIComponent(item.id) + "/content";
+  }
+
+  /// 预览方式优先看 MIME：文件类条目（kind=file）也可能是视频/音频/图片。
+  /// MIME 不可靠时（老的 octet-stream 数据）再按扩展名兜底。
+  function previewKind(item) {
+    const mime = String(item.mime || "").toLowerCase().split(";")[0].trim();
+    if (mime.startsWith("image/")) return "image";
+    if (mime.startsWith("video/")) return "video";
+    if (mime.startsWith("audio/")) return "audio";
+    if (item.kind === "image") return "image";
+
+    const name = String(item.title || "");
+    if (VIDEO_EXT.test(name)) return "video";
+    if (AUDIO_EXT.test(name)) return "audio";
+    if (IMAGE_EXT.test(name)) return "image";
+
+    if (/^(text\/|application\/(json|xml|x-ndjson))/.test(mime)) return "text";
+    if (item.kind === "text" || item.kind === "link" || item.kind === "note") return "text";
+    return "file";
   }
 
   let toastTimer = null;
@@ -270,11 +355,13 @@
   function showLogin(message) {
     state.authed = false;
     state.inviteToken = "";
+    state.selected = null;
     setVisible("app", false);
     setVisible("invite", false);
     setVisible("device", false);
     setVisible("setup", false);
     setVisible("login", true);
+    setInspectorOpen(false);
     const err = $("loginError");
     if (err) err.textContent = message || "";
     setTimeout(() => $("password").focus(), 60);
@@ -464,6 +551,8 @@
   function switchView(view) {
     state.view = view;
     state.selected = null;
+    // 切到别的菜单时先把右侧检查器收起来；选中条目后会再次展开。
+    setInspectorOpen(false);
     document.querySelectorAll("#rail button").forEach((b) =>
       b.classList.toggle("on", b.dataset.view === view));
     render();
@@ -587,13 +676,14 @@
   function rowHTML(item, snippet) {
     const e = expiry(item);
     const sel = state.selected && state.selected.kind === "item" && state.selected.id === item.id ? " sel" : "";
-    const sub = snippet || item.summary || "";
+    // 二进制内容（视频/音频/图片）被索引器当成文本时会产出乱码摘要，直接不显示。
+    const sub = previewKind(item) === "text" ? (snippet || item.summary || "") : "";
     return `
       <div class="row${sel}" data-kind="item" data-id="${esc(item.id)}">
         <div>
           <div class="title">${esc(item.title || item.id)}</div>
           <div class="meta">
-            <span class="kind ${esc(item.kind)}"></span>
+            <span class="kind ${esc(item.kind)}">${kindIcon(item.kind)}</span>
             <span>${esc(item.source_app || "—")}</span><span>·</span><span>${clock(item.captured_at)}</span>
             <span>·</span><span>${size(item.bytes)}</span>
           </div>
@@ -601,6 +691,12 @@
           <div class="meter"><i style="width:${Math.round(e.ratio * 100)}%;background:${e.color}"></i></div>
         </div>
         <div class="right"><span class="tag ${e.cls}">${e.text}</span></div>
+        <button class="row-del" type="button" data-act="delete" data-id="${esc(item.id)}"
+                title="删除这一条（可在提示条里撤销）" aria-label="删除这一条">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/>
+          </svg>
+        </button>
       </div>`;
   }
 
@@ -613,8 +709,8 @@
     }
     if (!state.items.length) {
       main.innerHTML = `<div class="view-head"><h2>${state.query ? "搜索" : "时间线"}</h2></div>` +
-        stateEmpty(state.query ? "没有匹配的内容" : "还没有内容",
-          state.query ? "换个关键词试试，或清空搜索。" : "手机分享、或电脑上按 ⌥⌘V 存入，就会出现在这里。");
+        stateEmpty(state.query ? "没有找到这条小心事" : "口袋还是空的",
+          state.query ? "换个关键词试试，或清空搜索。" : "手机分享、或电脑上按 ⌥⌘V 存入，Q 宝会替你收好。");
       return;
     }
 
@@ -659,7 +755,7 @@
     const main = $("main");
     if (!state.shared.length) {
       main.innerHTML = `<div class="view-head"><h2>共享给我</h2></div>` +
-        stateEmpty("还没有人共享内容给你", "别人把材料只读共享给你时，会出现在这里。");
+        stateEmpty("还没有人分享给你", "别人把材料只读分享给你时，会出现在这里。Q 宝不会偷看。");
       return;
     }
     let html = `<div class="view-head"><h2>共享给我</h2><span class="sub">${state.shared.length} 项 · 只读</span></div>`;
@@ -670,7 +766,7 @@
           <div>
             <div class="title">${esc(s.title || s.resource_id)}</div>
             <div class="meta">
-              <span class="kind note"></span>
+              <span class="kind note">${kindIcon("note")}</span>
               <span>来自 ${esc(s.grantor_handle)}</span><span>·</span>
               <span>${s.item_count} 条</span><span>·</span><span>${relTime(s.created_at)}</span>
             </div>
@@ -764,22 +860,22 @@
     const direct = mode === "direct";
 
     const sub = app
-      ? "QClip.app 本地桥 · 127.0.0.1:8788"
+      ? "QClip.app 本地 MCP · 127.0.0.1:8788"
       : bridge
         ? "本地 stdio 桥 · Agent 配置无 token"
         : "MCP · Streamable HTTP";
     const lede = app
-      ? "Agent 只连 QClip.app 的本地桥，配置里没有 token、没有路径。需要 QClip.app 正在运行（支持登录自启）。"
+      ? "Agent 只连 QClip.app 的本机 MCP：本地命中直接读 App 的加密缓存；未命中由 App 用自己已登录的凭据向服务器取，Agent 看不到 token。离线时退回缓存。需要 QClip.app 正在运行。"
       : bridge
         ? "Agent 配置里只有 <code>qclip mcp serve</code>，token 保存在本机配置中。"
         : "每个 Agent 会签发一枚<b>只读</b>令牌，随时可以在「管理 → 设备」撤销。";
     const modeHint = app
-      ? "零配置：URL 固定为 http://127.0.0.1:8788/mcp"
+      ? "零配置：URL 固定为 http://127.0.0.1:8788/mcp；本地优先，未命中由 App 代取"
       : bridge
         ? "先在「配置本机」保存一次 token，之后所有 Agent 共用"
         : "每个 Agent 单独签发只读 token，配置里会包含 token";
     const baseBlock = app
-      ? '<div class="agent-tip">服务器地址与令牌在 QClip.app 设置里配置；Agent 只连本机 127.0.0.1:8788。</div>'
+      ? '<div class="agent-tip">服务器地址在 QClip.app 设置里配置；Agent 只连本机 127.0.0.1:8788，不接触 token。</div>'
       : `<div class="agent-base">
         <label for="agentBase">Agent 访问地址</label>
         <input id="agentBase" value="${esc(state.agentBase || location.origin)}" spellcheck="false" autocomplete="off">
@@ -795,7 +891,7 @@
       <p class="agent-lede">把 QClip 接进你的 Agent，它就能按 id 读取你复制过的内容。${lede}</p>
       <div class="agent-mode">
         <div class="seg">
-          <button data-act="agent-mode" data-mode="app" class="${app ? "on" : ""}" ${(state.agentOS !== "darwin" || isIPadLike()) ? "disabled title=\"需要 macOS 版 QClip.app\"" : ""}>App 本地桥 · 推荐</button>
+          <button data-act="agent-mode" data-mode="app" class="${app ? "on" : ""}" ${(state.agentOS !== "darwin" || isIPadLike()) ? "disabled title=\"需要 macOS 版 QClip.app\"" : ""}>App 本地 MCP · 推荐</button>
           <button data-act="agent-mode" data-mode="bridge" class="${bridge ? "on" : ""}">CLI 桥</button>
           <button data-act="agent-mode" data-mode="direct" class="${direct ? "on" : ""}">直连 HTTP</button>
         </div>
@@ -819,12 +915,12 @@
     const detected = (data.targets || []).filter((t) => t.detected_on_server).map((t) => t.name);
     const serverLabel = AGENT_OS_LABEL[data.server_os] || data.server_os || "—";
     const note = app
-      ? "App 本地桥只在 127.0.0.1:8788 上监听；这里不需要 token，也和服务器本机是否装了 CLI 无关。"
+      ? "App 本地 MCP 只在 127.0.0.1:8788 上监听，不需要 token；本地缓存最近 50 条，未命中由 App 回源，离线时退回缓存。"
       : detected.length
         ? `QClip 服务器（${serverLabel}）本机检测到：${detected.join("、")}。`
         : `QClip 服务器（${serverLabel}）本机没有检测到这些 CLI —— 通常是因为服务端跑在 Docker / VPS 上，而客户端其实在你的电脑上。`;
     const hint = app
-      ? "如果 Agent 连不上，先确认 QClip.app 正在运行；桥没有启动时 127.0.0.1:8788 不会有响应。"
+      ? "如果 Agent 连不上，先确认 QClip.app 正在运行；MCP 服务没有启动时 127.0.0.1:8788 不会有响应。"
       : "网页无法读取你电脑上的文件，所以「一键接入」会生成命令或配置文件，由你复制/下载后执行。";
 
     html += `<div class="agent-note">
@@ -990,7 +1086,7 @@
     const noToken = isApp || isBridge;
     const notes = (c.notes || []).map((n) => `<div class="agent-tip">${esc(n)}</div>`).join("");
     const desc = isApp
-      ? `App 本地桥配置：Agent 只连 <code>http://127.0.0.1:8788/mcp</code>，没有 token、没有路径。需要 QClip.app 正在运行。`
+      ? `App 本地 MCP 配置：Agent 只连 <code>http://127.0.0.1:8788/mcp</code>，没有 token、没有路径。本地优先，未命中由 App 代取；需要 QClip.app 正在运行。`
       : isBridge
         ? `本地桥配置：Agent 只启动 <code>qclip mcp serve</code>，下面的片段里没有 token。如果还没配置本机，先点「配置本机」或在终端运行 <code>qclip mcp login</code>。`
         : `已签发只读令牌 <b>${esc(data.device?.name || "")}</b>。令牌只显示这一次，关闭后无法再查看。`;
@@ -1055,7 +1151,7 @@
     const noToken = isApp || isBridge;
     const title = isApp ? "自定义 HTTP JSON" : isBridge ? "自定义 stdio JSON" : "自定义 JSON";
     const desc = isApp
-      ? "App 本地桥配置：Agent 只连 http://127.0.0.1:8788/mcp，没有 token。需要 QClip.app 正在运行。"
+      ? "App 本地 MCP 配置：Agent 只连 http://127.0.0.1:8788/mcp，没有 token。本地优先，未命中由 App 代取；需要 QClip.app 正在运行。"
       : isBridge
         ? "本地桥配置：Agent 只启动 qclip mcp serve，不需要 url 和 token。先确保已经「配置本机」。"
         : "已签发只读令牌。下面是标准 mcpServers 结构，可以按客户端要求修改后再复制。";
@@ -1228,7 +1324,7 @@
         ${rows.length ? rows.map((a) => `
           <div class="audit-row">
             <span class="action">${esc(a.action)}</span>
-            <span class="actor"><span class="kind ${a.actor_type === "agent" ? "text" : "file"}"></span>${esc(a.actor_id).slice(0, 12)}</span>
+            <span class="actor"><span class="kind ${a.actor_type === "agent" ? "text" : "file"}">${kindIcon(a.actor_type === "agent" ? "text" : "file")}</span>${esc(a.actor_id).slice(0, 12)}</span>
             <span style="color:var(--ink-3)">${esc(a.target || "")}</span>
             <span class="time">${relTime(a.ts)}</span>
           </div>`).join("") : '<div class="empty">没有符合条件的事件</div>'}
@@ -1236,7 +1332,11 @@
   }
 
   function stateEmpty(title, desc) {
-    return `<div class="state"><div class="ico">🗂</div><div class="t">${esc(title)}</div><div class="d">${esc(desc)}</div></div>`;
+    return `<div class="state">
+      <img class="state-mascot" src="${logoForTheme(currentTheme())}" data-logo alt="" width="86" height="86">
+      <div class="t">${esc(title)}</div>
+      <div class="d">${esc(desc)}</div>
+    </div>`;
   }
 
   // ---------------- 检查器 ----------------
@@ -1246,17 +1346,97 @@
     return state.items.find((i) => i.id === state.selected.id) || null;
   }
 
+  const INSPECTOR_CLOSE = `<button class="insp-close" type="button" data-act="close-inspector" aria-label="关闭详情" title="关闭详情">×</button>`;
+  let inspectorScrollKey = "";
+
+  // 检查器只在选中条目时出现。
+  // 宽屏：收起来后主区自动占满；窄屏：从右侧拉起整页抽屉。
+  function setInspectorOpen(open) {
+    const narrow = window.matchMedia("(max-width: 1080px)").matches;
+    const box = $("inspector");
+    const active = !!(narrow && open);
+    box.classList.toggle("open", active);
+    document.body.classList.toggle("insp-open", active);
+    document.body.classList.toggle("insp-closed", !open);
+    const key = state.view + ":" + (state.selected?.id || "");
+    if (open && key !== inspectorScrollKey) box.scrollTop = 0;
+    inspectorScrollKey = open ? key : "";
+  }
+
+  // 检查器里的预览内容。图片可点开大图；视频/音频就地播放，也能进大窗。
+  function previewHTML(item, type) {
+    const url = contentURL(item);
+    if (type === "image") {
+      return `<button class="preview-thumb" type="button" data-act="preview" aria-label="打开大图预览">
+        <img class="preview-img" alt="${esc(item.title || "")}" src="${url}">
+        <span class="preview-open">⤢ 点击查看大图</span>
+      </button>`;
+    }
+    if (type === "video") {
+      return `<div class="preview-media">
+        <video controls playsinline preload="metadata" src="${url}"></video>
+        <button class="preview-expand" type="button" data-act="preview">⤢ 大窗播放</button>
+      </div>`;
+    }
+    if (type === "audio") {
+      return `<div class="preview-audio">
+        <div class="preview-audio-head">
+          <span class="preview-audio-ico">${lucideIcon("music", "icon-17")}</span>
+          <div class="preview-audio-copy">
+            <div class="t">语音 / 音频</div>
+            <div class="s">${esc(item.title || item.id)}</div>
+          </div>
+        </div>
+        <audio controls preload="metadata" src="${url}"></audio>
+        <button class="preview-more" type="button" data-act="preview">在大窗中播放 ↗</button>
+      </div>`;
+    }
+    if (type === "text") {
+      return `<div class="preview" id="preview">载入中…</div>
+        <button class="preview-more" type="button" data-act="preview">查看全文 ↗</button>`;
+    }
+    return `<div class="preview-file">
+      <span class="preview-file-ico">${lucideIcon("kind-file", "icon-20")}</span>
+      <div class="preview-file-copy">
+        <div class="t">${esc(item.title || item.id)}</div>
+        <div class="s">${esc(item.mime || "未知类型")} · ${size(item.bytes)}</div>
+      </div>
+      <a class="btn" href="${url}" download>下载</a>
+    </div>`;
+  }
+
+  function loadTextPreview(item) {
+    const itemID = item.id;
+    fetch(contentURL(item), { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.text() : Promise.reject(new Error("读取失败"))))
+      .then((text) => {
+        if (!state.selected || state.selected.id !== itemID) return;
+        const el = $("preview");
+        if (el) el.textContent = text.slice(0, 4000);
+      })
+      .catch(() => {
+        if (!state.selected || state.selected.id !== itemID) return;
+        const el = $("preview");
+        if (el) el.textContent = "（无法预览）";
+      });
+  }
+
   function renderInspector() {
     const box = $("inspector");
-    if (state.view === "admin" || state.view === "audit" || state.view === "agents") { box.innerHTML = ""; return; }
+    if (state.view === "admin" || state.view === "audit" || state.view === "agents") {
+      box.innerHTML = "";
+      setInspectorOpen(false);
+      return;
+    }
 
     if (state.view === "shared") {
       const s = state.shared.find((x) => x.grant_id === state.selected?.id);
       if (!s) {
         box.innerHTML = `<div class="insp-empty">从左边选一项共享内容<br>查看详情</div>`;
+        setInspectorOpen(false);
         return;
       }
-      box.innerHTML = `
+      box.innerHTML = INSPECTOR_CLOSE + `
         <div class="insp-kicker">共享给我 · 只读</div>
         <div class="insp-title">${esc(s.title || s.resource_id)}</div>
         <div class="insp-grid">
@@ -1265,16 +1445,19 @@
           <div class="k">条目</div><div class="v">${s.item_count}</div>
         </div>
         <div class="actions"><button class="btn primary" data-act="open-shared">打开内容</button></div>`;
+      setInspectorOpen(true);
       return;
     }
 
     const item = currentItem();
     if (!item) {
       box.innerHTML = `<div class="insp-empty">从左边选一条内容<br>这里会显示它的全文与操作</div>`;
+      setInspectorOpen(false);
       return;
     }
     const e = expiry(item);
-    box.innerHTML = `
+    const type = previewKind(item);
+    box.innerHTML = INSPECTOR_CLOSE + `
       <div class="insp-kicker">${esc(item.kind.toUpperCase())} · ${esc(item.source_app || "—")}</div>
       <div class="insp-title">${esc(item.title || item.id)}</div>
       <div class="insp-grid">
@@ -1282,9 +1465,7 @@
         <div class="k">大小</div><div class="v">${size(item.bytes)}</div>
         <div class="k">到期</div><div class="v" style="color:${e.cls === "decay" ? "var(--decay)" : "var(--ink-2)"}">${e.text}</div>
       </div>
-      ${item.kind === "image"
-        ? `<img class="preview-img" alt="" src="/v1/items/${esc(item.id)}/content">`
-        : `<div class="preview" id="preview">载入中…</div>`}
+      ${previewHTML(item, type)}
       <div class="actions">
         <button class="btn primary" data-act="copy">复制</button>
         <button class="btn" data-act="pin" ${item.expires_at ? "" : "disabled"}>${item.expires_at ? "保留" : "已保留"}</button>
@@ -1292,23 +1473,389 @@
         <button class="btn danger" data-act="delete">删除</button>
       </div>`;
 
-    if (item.kind !== "image") {
-      fetch("/v1/items/" + item.id + "/content", { credentials: "same-origin" })
+    // 长图缩略图铺满宽度、裁掉下半截；普通图片按完整比例显示。
+    box.querySelectorAll("img.preview-img").forEach((img) => {
+      const mark = () => {
+        if (img.naturalHeight > img.naturalWidth * 1.3) {
+          const thumb = img.closest(".preview-thumb");
+          if (thumb) thumb.classList.add("is-tall");
+        }
+      };
+      if (img.complete) mark();
+      else img.addEventListener("load", mark, { once: true });
+    });
+
+    setInspectorOpen(true);
+    if (type === "text") loadTextPreview(item);
+  }
+
+  // ---------------- 全屏预览：缩放 / 平移 / 播放 ----------------
+
+  const viewer = {
+    open: false,
+    item: null,
+    type: "image",
+    scale: 1,
+    panX: 0,
+    panY: 0,
+    fitScale: 1,
+    natW: 0,
+    natH: 0,
+    canvas: null,
+    img: null,
+    pointers: new Map(),
+    drag: null,
+    pinch: null,
+    lastDragMoved: false,
+    lastTap: 0,
+    lastTapX: 0,
+    lastTapY: 0,
+    lastTapHandled: 0,
+  };
+
+  function viewerStageBox() {
+    const r = $("viewerStage").getBoundingClientRect();
+    return { w: r.width, h: r.height, cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+  }
+
+  function clampViewerPan() {
+    const box = viewerStageBox();
+    const maxX = Math.max(0, (viewer.natW * viewer.scale - box.w) / 2);
+    const maxY = Math.max(0, (viewer.natH * viewer.scale - box.h) / 2);
+    viewer.panX = Math.max(-maxX, Math.min(maxX, viewer.panX));
+    viewer.panY = Math.max(-maxY, Math.min(maxY, viewer.panY));
+  }
+
+  function applyViewerTransform() {
+    if (viewer.canvas) {
+      viewer.canvas.style.transform =
+        `translate(-50%, -50%) translate(${viewer.panX}px, ${viewer.panY}px) scale(${viewer.scale})`;
+    }
+    $("zoomVal").textContent = Math.round(viewer.scale * 100) + "%";
+    $("zoomOut").disabled = viewer.scale <= 0.0201;
+    $("zoomIn").disabled = viewer.scale >= 7.999;
+  }
+
+  function fitViewerImage() {
+    const box = viewerStageBox();
+    if (!viewer.natW || !viewer.natH || !box.w || !box.h) return;
+    viewer.fitScale = Math.min((box.w - 32) / viewer.natW, (box.h - 32) / viewer.natH, 1);
+    if (!(viewer.fitScale > 0)) viewer.fitScale = 0.02;
+    viewer.scale = viewer.fitScale;
+    viewer.panX = 0;
+    viewer.panY = 0;
+    applyViewerTransform();
+  }
+
+  // 以页面坐标 (clientX, clientY) 为锚点缩放：指针下的那一点尽量不动。
+  function zoomViewerAt(clientX, clientY, nextScale) {
+    if (viewer.type !== "image") return;
+    const s0 = viewer.scale;
+    const s1 = Math.max(0.02, Math.min(8, nextScale));
+    if (Math.abs(s1 - s0) < 1e-4) return;
+    const box = viewerStageBox();
+    const px = (clientX - box.cx - viewer.panX) / s0;
+    const py = (clientY - box.cy - viewer.panY) / s0;
+    viewer.scale = s1;
+    viewer.panX = clientX - box.cx - px * s1;
+    viewer.panY = clientY - box.cy - py * s1;
+    clampViewerPan();
+    applyViewerTransform();
+  }
+
+  function zoomViewerButton(action) {
+    if (viewer.type !== "image") return;
+    const box = viewerStageBox();
+    if (action === "fit") { fitViewerImage(); return; }
+    if (action === "actual") { zoomViewerAt(box.cx, box.cy, 1); return; }
+    const factor = action === "in" ? 1.25 : 1 / 1.25;
+    zoomViewerAt(box.cx, box.cy, viewer.scale * factor);
+  }
+
+  function setViewerVisible(open) {
+    viewer.open = open;
+    $("viewer").classList.toggle("hidden", !open);
+    document.body.classList.toggle("viewer-open", open);
+  }
+
+  function pauseViewerMedia() {
+    $("viewerStage").querySelectorAll("video, audio").forEach((el) => {
+      try { el.pause(); } catch (e) { /* 忽略 */ }
+      el.removeAttribute("src");
+      try { el.load(); } catch (e) { /* 忽略 */ }
+    });
+  }
+
+  function openViewer(item) {
+    if (!item) return;
+    const type = previewKind(item);
+    const stage = $("viewerStage");
+
+    // 同一时间只保留一个播放器：先停掉检查器里的，再清掉上一次的大窗内容。
+    document.querySelectorAll("#inspector video, #inspector audio").forEach((el) => {
+      try { el.pause(); } catch (e) { /* 忽略 */ }
+    });
+    pauseViewerMedia();
+    stage.innerHTML = "";
+    stage.className = "viewer-stage is-" + type;
+
+    viewer.item = item;
+    viewer.type = type;
+    viewer.scale = 1;
+    viewer.panX = 0;
+    viewer.panY = 0;
+    viewer.fitScale = 1;
+    viewer.natW = 0;
+    viewer.natH = 0;
+    viewer.canvas = null;
+    viewer.img = null;
+    viewer.pointers.clear();
+    viewer.drag = null;
+    viewer.pinch = null;
+    viewer.lastTap = 0;
+    viewer.lastTapHandled = 0;
+
+    $("viewerKind").textContent = String(item.kind || "item").toUpperCase() + " · " + (item.source_app || "—");
+    $("viewerTitle").textContent = item.title || item.id;
+    $("viewerOpen").href = contentURL(item);
+    $("zoomGroup").classList.toggle("hidden", type !== "image");
+    $("viewerHint").classList.toggle("hidden", type !== "image");
+    $("zoomVal").textContent = "100%";
+    $("zoomOut").disabled = false;
+    $("zoomIn").disabled = false;
+
+    setViewerVisible(true);
+
+    if (type === "image") {
+      const canvas = document.createElement("div");
+      canvas.className = "viewer-canvas";
+      const img = document.createElement("img");
+      img.className = "viewer-img";
+      img.alt = item.title || "";
+      img.draggable = false;
+      img.onload = () => {
+        if (!viewer.open || viewer.item !== item) return;
+        viewer.natW = img.naturalWidth;
+        viewer.natH = img.naturalHeight;
+        fitViewerImage();
+      };
+      img.onerror = () => {
+        if (viewer.item !== item) return;
+        stage.innerHTML = `<div class="viewer-file">
+          <div class="viewer-file-ico">${lucideIcon("kind-image", "icon-28")}</div>
+          <div class="viewer-file-title">这张图片无法在浏览器里显示</div>
+          <div class="viewer-file-meta">${esc(item.mime || "未知类型")} · ${size(item.bytes)}</div>
+          <a class="btn primary" href="${contentURL(item)}" target="_blank" rel="noopener">新标签打开</a>
+        </div>`;
+      };
+      img.src = contentURL(item);
+      canvas.appendChild(img);
+      stage.appendChild(canvas);
+      viewer.canvas = canvas;
+      viewer.img = img;
+    } else if (type === "video") {
+      const video = document.createElement("video");
+      video.className = "viewer-video";
+      video.controls = true;
+      video.playsInline = true;
+      video.preload = "metadata";
+      video.src = contentURL(item);
+      stage.appendChild(video);
+      const played = video.play();
+      if (played && played.catch) played.catch(() => { /* 自动播放被拦截，交给用户点播放 */ });
+    } else if (type === "audio") {
+      stage.innerHTML = `<div class="viewer-audio">
+        <div class="viewer-audio-ico">${lucideIcon("music", "icon-24")}</div>
+        <div class="viewer-audio-title">${esc(item.title || item.id)}</div>
+        <div class="viewer-audio-meta">${esc(item.mime || "音频")} · ${size(item.bytes)}</div>
+        <audio controls autoplay preload="metadata" src="${contentURL(item)}"></audio>
+      </div>`;
+      const audio = stage.querySelector("audio");
+      if (audio) {
+        const played = audio.play();
+        if (played && played.catch) played.catch(() => { /* 交给用户点播放 */ });
+      }
+    } else if (type === "text") {
+      stage.innerHTML = `<pre class="viewer-text">载入中…</pre>`;
+      fetch(contentURL(item), { credentials: "same-origin" })
         .then((r) => (r.ok ? r.text() : Promise.reject(new Error("读取失败"))))
         .then((text) => {
-          const el = $("preview");
-          if (el) el.textContent = text.slice(0, 4000);
+          if (!viewer.open || viewer.item !== item) return;
+          const pre = stage.querySelector(".viewer-text");
+          if (pre) pre.textContent = text.slice(0, 200000);
         })
         .catch(() => {
-          const el = $("preview");
-          if (el) el.textContent = "（无法预览）";
+          const pre = stage.querySelector(".viewer-text");
+          if (pre) pre.textContent = "（无法读取内容）";
         });
+    } else {
+      stage.innerHTML = `<div class="viewer-file">
+        <div class="viewer-file-ico">${lucideIcon("kind-file", "icon-28")}</div>
+        <div class="viewer-file-title">${esc(item.title || item.id)}</div>
+        <div class="viewer-file-meta">${esc(item.mime || "未知类型")} · ${size(item.bytes)}</div>
+        <a class="btn primary" href="${contentURL(item)}" download>下载原文件</a>
+      </div>`;
+    }
+
+    $("viewerClose").focus({ preventScroll: true });
+  }
+
+  function closeViewer() {
+    if (!viewer.open) return;
+    pauseViewerMedia();
+    const stage = $("viewerStage");
+    stage.innerHTML = "";
+    stage.className = "viewer-stage";
+    viewer.item = null;
+    viewer.canvas = null;
+    viewer.img = null;
+    viewer.pointers.clear();
+    viewer.drag = null;
+    viewer.pinch = null;
+    setViewerVisible(false);
+  }
+
+  const viewerStage = $("viewerStage");
+  const viewerPointers = () => Array.from(viewer.pointers.values());
+
+  viewerStage.addEventListener("wheel", (e) => {
+    if (!viewer.open || viewer.type !== "image") return;
+    e.preventDefault();
+    const raw = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015));
+    const factor = Math.max(0.6, Math.min(1.7, raw));
+    zoomViewerAt(e.clientX, e.clientY, viewer.scale * factor);
+  }, { passive: false });
+
+  viewerStage.addEventListener("pointerdown", (e) => {
+    if (!viewer.open || viewer.type !== "image") return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    viewerStage.setPointerCapture(e.pointerId);
+    viewer.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    viewer.lastDragMoved = false;
+    const pts = viewerPointers();
+    if (pts.length === 1) {
+      viewer.drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, panX0: viewer.panX, panY0: viewer.panY };
+      viewerStage.classList.add("dragging");
+    } else if (pts.length === 2) {
+      const [a, b] = pts;
+      const box = viewerStageBox();
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      viewer.pinch = {
+        d0: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+        s0: viewer.scale,
+        px: (mx - box.cx - viewer.panX) / viewer.scale,
+        py: (my - box.cy - viewer.panY) / viewer.scale,
+      };
+      viewer.drag = null;
+    }
+  });
+
+  viewerStage.addEventListener("pointermove", (e) => {
+    if (!viewer.open || viewer.type !== "image" || !viewer.pointers.has(e.pointerId)) return;
+    viewer.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const pts = viewerPointers();
+
+    if (viewer.pinch && pts.length >= 2) {
+      const [a, b] = pts;
+      const box = viewerStageBox();
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      const s1 = Math.max(0.02, Math.min(8, viewer.pinch.s0 * (d / viewer.pinch.d0)));
+      viewer.scale = s1;
+      viewer.panX = mx - box.cx - viewer.pinch.px * s1;
+      viewer.panY = my - box.cy - viewer.pinch.py * s1;
+      clampViewerPan();
+      applyViewerTransform();
+      e.preventDefault();
+      return;
+    }
+
+    if (viewer.drag && viewer.drag.id === e.pointerId) {
+      const dx = e.clientX - viewer.drag.x0;
+      const dy = e.clientY - viewer.drag.y0;
+      if (Math.abs(dx) + Math.abs(dy) > 3) viewer.lastDragMoved = true;
+      viewer.panX = viewer.drag.panX0 + dx;
+      viewer.panY = viewer.drag.panY0 + dy;
+      clampViewerPan();
+      applyViewerTransform();
+      e.preventDefault();
+    }
+  });
+
+  function endViewerPointer(e) {
+    if (!viewer.pointers.has(e.pointerId)) return;
+    viewer.pointers.delete(e.pointerId);
+    if (viewer.pointers.size < 2) viewer.pinch = null;
+    if (viewer.pointers.size > 0) return;
+
+    viewer.drag = null;
+    viewerStage.classList.remove("dragging");
+
+    // 触屏没有可靠的 dblclick，手动识别双击（双指缩放之外的场景）。
+    if (e.pointerType !== "touch" || viewer.lastDragMoved) return;
+    const now = Date.now();
+    if (now - viewer.lastTap < 320 &&
+        Math.hypot(e.clientX - viewer.lastTapX, e.clientY - viewer.lastTapY) < 44) {
+      if (viewer.scale <= viewer.fitScale * 1.05) {
+        zoomViewerAt(e.clientX, e.clientY, Math.max(1, viewer.fitScale * 2));
+      } else {
+        fitViewerImage();
+      }
+      viewer.lastTap = 0;
+      viewer.lastTapHandled = now;
+    } else {
+      viewer.lastTap = now;
+      viewer.lastTapX = e.clientX;
+      viewer.lastTapY = e.clientY;
     }
   }
+
+  viewerStage.addEventListener("pointerup", endViewerPointer);
+  viewerStage.addEventListener("pointercancel", endViewerPointer);
+
+  viewerStage.addEventListener("dblclick", (e) => {
+    if (!viewer.open || viewer.type !== "image") return;
+    if (Date.now() - viewer.lastTapHandled < 500) return;
+    e.preventDefault();
+    if (viewer.scale <= viewer.fitScale * 1.05) {
+      zoomViewerAt(e.clientX, e.clientY, Math.max(1, viewer.fitScale * 2));
+    } else {
+      fitViewerImage();
+    }
+  });
+
+  $("viewerClose").addEventListener("click", closeViewer);
+  $("viewer").addEventListener("click", (e) => {
+    const z = e.target.closest("[data-zoom]");
+    if (z) zoomViewerButton(z.dataset.zoom);
+  });
+
+  window.addEventListener("resize", () => {
+    if (!viewer.open || viewer.type !== "image") return;
+    if (Math.abs(viewer.scale - viewer.fitScale) < 0.002) fitViewerImage();
+    else { clampViewerPan(); applyViewerTransform(); }
+  });
+
+  // 桌面窄窗 / 手机横竖屏切换时，检查器从常驻列变成抽屉（或反过来）。
+  window.addEventListener("resize", () => {
+    if (!state.authed) return;
+    if (state.view === "shared") {
+      setInspectorOpen(!!state.shared.find((x) => x.grant_id === state.selected?.id));
+    } else if (state.view === "timeline") {
+      setInspectorOpen(!!currentItem());
+    }
+  });
 
   // ---------------- 交互 ----------------
 
   document.addEventListener("click", (e) => {
+    // data-act 优先：行内也有删除按钮，不能被下面的"选中整行"截走。
+    const act = e.target.closest("[data-act]");
+    if (act) { handleAction(act, e); return; }
+
     const row = e.target.closest(".row");
     if (row) {
       state.selected = { kind: row.dataset.kind, id: row.dataset.id };
@@ -1321,9 +1868,6 @@
     const af = e.target.closest("[data-audit]");
     if (af) { state.auditFilter = af.dataset.audit; renderAudit(); return; }
 
-    const act = e.target.closest("[data-act]");
-    if (act) { handleAction(act, e); return; }
-
     if (e.target.id === "overlay") closeDialog();
   });
 
@@ -1333,15 +1877,25 @@
     const item = currentItem();
 
     switch (act) {
+      case "close-inspector": {
+        state.selected = null;
+        render();
+        break;
+      }
+      case "preview": {
+        if (item) openViewer(item);
+        break;
+      }
       case "copy": {
         if (!item) return;
         try {
-          if (item.kind === "image") {
-            window.open("/v1/items/" + item.id + "/content", "_blank");
-            toast("图片已在新标签打开");
+          const type = previewKind(item);
+          if (type !== "text") {
+            window.open(contentURL(item), "_blank");
+            toast(type === "image" ? "图片已在新标签打开" : "已在新标签打开原文件");
             return;
           }
-          const res = await fetch("/v1/items/" + item.id + "/content", { credentials: "same-origin" });
+          const res = await fetch(contentURL(item), { credentials: "same-origin" });
           const text = await res.text();
           await navigator.clipboard.writeText(text);
           toast("已复制到剪贴板");
@@ -1358,13 +1912,20 @@
         break;
       }
       case "delete": {
-        if (!item) return;
+        // 行尾的删除按钮自带 data-id，不依赖"先选中"；检查器里的删除仍然用
+        // currentItem。两种入口都走同一条软删除 + 撤销逻辑。
+        const target = el.dataset.id
+          ? state.items.find((x) => x.id === el.dataset.id) || item
+          : item;
+        if (!target) return;
         try {
-          await api("/v1/items/" + item.id, { method: "DELETE" });
-          state.selected = null;
+          await api("/v1/items/" + target.id, { method: "DELETE" });
+          if (state.selected?.kind === "item" && state.selected.id === target.id) {
+            state.selected = null;
+          }
           await loadTimeline();
           toast("已删除", "撤销", async () => {
-            try { await api("/v1/items/" + item.id + "/restore", { method: "POST" }); loadTimeline(); }
+            try { await api("/v1/items/" + target.id + "/restore", { method: "POST" }); loadTimeline(); }
             catch (err) { toast(err.message); }
           }, 6000);
         } catch (err) { toast(err.message); }
@@ -1646,6 +2207,17 @@
   // ---------------- 键盘 ----------------
 
   document.addEventListener("keydown", (e) => {
+    // 大图预览优先接管键盘，避免和列表的上下选择、回车复制冲突。
+    if (viewer.open) {
+      if (e.key === "Escape") { e.preventDefault(); closeViewer(); return; }
+      if (viewer.type === "image") {
+        if (e.key === "+" || e.key === "=") { e.preventDefault(); zoomViewerButton("in"); return; }
+        if (e.key === "-" || e.key === "_") { e.preventDefault(); zoomViewerButton("out"); return; }
+        if (e.key === "0") { e.preventDefault(); zoomViewerButton("fit"); return; }
+        if (e.key === "1") { e.preventDefault(); zoomViewerButton("actual"); return; }
+      }
+      return;
+    }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
       $("search").focus();
@@ -1675,10 +2247,11 @@
       const item = currentItem();
       if (!item) return;
       e.preventDefault();
-      fetch("/v1/items/" + item.id + "/content", { credentials: "same-origin" })
-        .then((r) => (item.kind === "image" ? null : r.text()))
+      const type = previewKind(item);
+      if (type !== "text") { openViewer(item); return; }
+      fetch(contentURL(item), { credentials: "same-origin" })
+        .then((r) => r.text())
         .then((text) => {
-          if (text == null) return;
           navigator.clipboard.writeText(text);
           toast("已复制");
         })
@@ -1704,6 +2277,7 @@
     document.body.appendChild(bar);
   }
 
+  initTheme();
   enhancePasswordFields();
   boot();
 })();

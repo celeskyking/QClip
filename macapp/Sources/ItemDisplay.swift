@@ -9,8 +9,13 @@ struct Item: Decodable {
     let bytes: Int64
     let capturedAt: String
     let sourceApp: String?
+    let sourceUrl: String?
     let state: String
     let expiresAt: String?
+    let sensitivity: String?
+    let seenCount: Int?
+
+    var isNoAgent: Bool { sensitivity == "no_agent" }
 
     /// 服务端用 RFC3339（可能带纳秒），两种格式都要能解析。
     var date: Date? {

@@ -21,7 +21,7 @@ x-logging: &default-logging
 
 services:
   caddy:
-    image: caddy:2-alpine
+    image: ${QCLIP_REGISTRY_MIRROR:-docker.m.daocloud.io}/library/caddy:2-alpine
     restart: unless-stopped
     ports:
       - "80:80"
@@ -46,6 +46,7 @@ services:
       dockerfile: Dockerfile
       args:
         VERSION: ${QCLIP_VERSION:-prod}
+        REGISTRY: ${QCLIP_REGISTRY_MIRROR:-docker.m.daocloud.io}
     image: qclip:${QCLIP_VERSION:-prod}
     restart: unless-stopped
     env_file:
@@ -75,7 +76,7 @@ services:
     logging: *default-logging
 
   db:
-    image: postgres:17-alpine
+    image: ${QCLIP_REGISTRY_MIRROR:-docker.m.daocloud.io}/library/postgres:17-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: ctx

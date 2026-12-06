@@ -4,26 +4,30 @@ QClip 提供三种接入方式：
 
 | 方式 | Agent 配置 | token 在哪 | 适用 |
 |---|---|---|---|
-| **App 本地桥（推荐）** | `http://127.0.0.1:8788/mcp` | QClip.app 内，Agent 看不到 | macOS + QClip.app |
+| **App 本地 MCP（推荐）** | `http://127.0.0.1:8788/mcp` | 不需要 token | macOS + QClip.app |
 | **CLI 桥** | `qclip mcp serve` | 本机配置文件（0600） | 跨平台、VPS 部署 |
 | 直连 HTTP（高级） | `<QClip>/mcp` + Authorization | 每个 Agent 的配置里 | 不能启动本地进程的 Web 类 Agent |
 
-三种方式签发的都是**只读令牌**（`read:self`）：Agent 能读，不能写入、删除或再签发令牌。
+App 本地 MCP 不需要令牌；CLI 桥与直连 HTTP 用的是**只读令牌**（`read:self`），
+Agent 能读，不能写入、删除或再签发令牌。
 
 ---
 
-## 1. App 本地桥（macOS，推荐）
+## 1. App 本地 MCP（macOS，推荐）
 
 ```
-Agent ──http://127.0.0.1:8788/mcp──▶ QClip.app 内置桥 ──HTTPS+只读 token──▶ QClip server
+Agent ──http://127.0.0.1:8788/mcp──▶ QClip.app 内嵌 MCP ──命中──▶ 本机加密缓存
+                                             └──未命中──▶ QClip server（用 App 的凭据）
 ```
 
 安装 QClip.app 后：
 
 - App 常驻菜单栏（设置里可开启「登录时自动启动」）
-- App 自动启动内置的 `qclip mcp listen --addr 127.0.0.1:8788`
-- 桥用 App 自动签发的只读令牌访问服务端
-- **Agent 配置里没有 token、没有 qclip 路径、没有 PATH**
+- App 在进程内启动 MCP 服务，只监听 `127.0.0.1:8788`
+- 本地命中直接读 App 的加密缓存（最近 50 条元数据 + 已补齐的正文）
+- 本地未命中时，**App 用自己已登录的凭据回源**，取到后回填缓存；Agent 不接触 token / 服务器地址
+- App 启动后与每 60 秒静默同步一次最近列表并补齐文本正文；MCP 的 `recent` 最多每 15 秒触发一次刷新
+- **Agent 配置里没有 token、没有 qclip 路径、没有 PATH**；离线时退回本地缓存
 
 ### 1.1 首次连接
 
@@ -32,7 +36,7 @@ Agent ──http://127.0.0.1:8788/mcp──▶ QClip.app 内置桥 ──HTTPS+�
 3. 点「浏览器登录…」：
    - 手机扫描窗口里的二维码，或点「打开浏览器」
    - 在已登录 QClip 的页面确认设备码
-4. 回到 App，设置页会显示 `127.0.0.1:8788 · 运行中`
+4. 回到 App，设置页会显示 `127.0.0.1:8788 · 运行中 · 缓存 N 条`
 5. 点「复制 Agent 配置」，粘贴到下面的位置
 
 令牌保存在 macOS **Keychain**（`AfterFirstUnlockThisDeviceOnly`），不写 UserDefaults；
@@ -111,19 +115,35 @@ dsh plugin --profile <profile> add ~/.qclip-dsh
 
 ```bash
 curl -sS http://127.0.0.1:8788/healthz
-# {"ok":true}
+# {"ok":true,"items":12,"content":8}
 ```
 
-- QClip.app 必须正在运行；App 退出后桥停止
-- 桥只绑 `127.0.0.1:8788`，不会暴露到局域网/公网
-- 同机其他进程也能访问这个 loopback 桥（和系统剪贴板本身的信任边界一致）
-- 端口被占用时，App 会重启桥并失败；看 `~/Library/Logs` 或 `/tmp/ctx-app.log` 里的 `bridge:` 日志
-- 不需要 `qclip` 在 PATH 上；App 内置的二进制在 `QClip.app/Contents/MacOS/qclip`
+- QClip.app 必须正在运行；App 退出后 MCP 服务停止
+- 只绑 `127.0.0.1:8788`，不会暴露到局域网/公网
+- 本地 MCP **不校验 token**：只绑 `127.0.0.1`，信任边界与系统剪贴板本身一致；
+  Agent 配置保持零 token（回源用的服务端凭据在 App 的 Keychain 里，Agent 看不到）
+- 同机其他进程也能访问这个 loopback 服务，请不要把 8788 暴露到局域网/公网
+- 缓存按账号（tenant）隔离：同一账号换令牌不清缓存，换账号/服务器才清
+- 缓存有界：最多 50 条元数据，单条正文上限 1MB（图片/文件 8MB）
+- 在线时未命中的条目由 App 回源；离线且未缓存时才返回错误。回源失败会冷却 30 秒，
+  避免连续等待超时
+- 设置里可关闭「允许 MCP 回源」：关闭后只读本机缓存
+- 本地 `get` / `mark_seen` 会在线时尽力回写服务端 `seen_count` 与审计（`mcp_read` /
+  `mcp_mark_seen`）；离线时只记本地
+- 端口被占用时，App 会重试并显示异常；看 `~/Library/Logs` 或 `/tmp/ctx-app.log` 里的 `mcp:` 日志
+- 不需要 `qclip` 在 PATH 上；App 内置的二进制在 `QClip.app/Contents/MacOS/qclip`（给
+  CLI 用法保留，App 的 MCP 不再依赖它）
 
 ### 1.4 断掉所有 Agent
 
-「管理 → 设备」里找到 `本地桥 · app`（platform `mcp:bridge`），撤销即可。
-App 下次启动会重新签一枚；也可以在 App 设置里改服务器/token 后重连。
+新版 App 不再为 MCP 签发令牌，所以没有「本地桥」设备可撤销。
+从旧版本升级时，App 会尽力撤销旧的 `本地桥 · app`（platform `mcp:bridge`）设备；
+如果 App 令牌本身是只读的，撤销会失败，可到「管理 → 设备」手动删除。
+
+> **注意**：MCP 跑在 App 进程内，撤销服务器令牌/设备不会关掉它（但 App 将无法回源，
+> 只能读缓存）。要彻底断开所有 Agent：退出 QClip.app（MCP 服务停止），或撤销设备令牌
+> 并清空缓存。只点「清空缓存」不够——App 还在运行且「允许 MCP 回源」开着时，
+> Agent 仍可让它回源。
 
 ---
 
@@ -178,7 +198,7 @@ export PATH="/Applications/QClip.app/Contents/MacOS:$PATH"
 ```
 
 > 本项目不提供 `/usr/local/bin/qclip` 安装，也不会在安装时弹管理员密码。
-> Agent 接入用上面的「App 本地桥」即可；CLI 只在人要在终端操作时可选使用。
+> Agent 接入用上面的「App 本地 MCP」即可；CLI 只在人要在终端操作时可选使用。
 
 ```bash
 # Claude Code
@@ -283,7 +303,7 @@ curl -sS https://clip.example.com/mcp \
 # 列表 + 服务器本机检测
 curl -sS https://clip.example.com/v1/agent-targets -b cookie.txt
 
-# App 本地桥：生成某客户端的 localhost 配置（不含 token）
+# App 本地 MCP：生成某客户端的 localhost 配置（不含 token）
 curl -sS 'https://clip.example.com/v1/agent-targets/codex/app?os=darwin' -b cookie.txt
 
 # CLI 桥：签发只读令牌 + 登录命令（只显示一次）
@@ -304,7 +324,7 @@ curl -sS -X POST https://clip.example.com/v1/agent-targets/codex/connect \
 
 > 卡片上的「服务器已检测」指 **QClip 服务器所在机器** 有没有对应 CLI。
 > 浏览器无法扫描你本机的文件系统；QClip 跑在 Docker / VPS 上时检测不到本机
-> Agent 是正常的。App 本地桥模式与这个检测无关。
+> Agent 是正常的。App 本地 MCP 模式与这个检测无关。
 
 ---
 
@@ -328,7 +348,7 @@ ad-hoc 签名每次重编译都会改变 App 身份，Keychain 会认为不是�
 - App 设置里的服务器地址 / token 是否有效
 - 端口是否被其他进程占用：`lsof -nP -iTCP:8788 -sTCP:LISTEN`
 - 看 `/tmp/ctx-app.log` 里的 `bridge:` 日志
-- 设置页的「本地桥」一行会显示当前状态；点「复制 Agent 配置」可重新拿配置
+- 设置页的「本地 MCP」一行会显示当前状态；点「复制 Agent 配置」可重新拿配置
 
 **`qclip mcp serve` 报没有本地配置**
 
@@ -354,5 +374,5 @@ Agent 启动子进程时用的 `PATH` 可能和终端不同。把配置里的 `c
 **DSH 安装后没有工具**
 
 - `dsh plugin --profile <profile> add ...` 的 profile 是否正在使用
-- `qclip`（或 App 本地桥）是否可达
+- `qclip`（或 App 本地 MCP）是否可达
 - 查看 DSH 日志中的 MCP 连接错误

@@ -127,7 +127,7 @@ git tag v0.3.0 && git push origin v0.3.0
 workflow 会先跑一遍 Go 测试（`verify` job），然后：
 
 1. `image` job 构建并推送多架构服务端镜像
-   `ghcr.io/celeskyking/qclip:<version>` 和 `:latest`（linux/amd64 + linux/arm64）；
+   `ghcr.io/celeskyking/qclip:<version>`（linux/amd64 + linux/arm64）；稳定版才额外推 `:latest`；
 2. `macos` job 校验 tag 与 `version.go` 一致、从私钥推导公钥、构建 DMG + 更新 zip、
    交叉编译服务端 Linux 二进制、生成签名清单和 `SHA256SUMS`；
 3. 最后用 `gh release` 一次性上传整包。
@@ -167,9 +167,18 @@ workflow 会先跑一遍 Go 测试（`verify` job），然后：
 make release ARGS='--publish local --base-url https://.../releases --merge /path/to/arm64/latest.json'
 ```
 
+### 预发布（RC）
+
+候选版本用 `x.y.z-rc.N` 形式，tag 仍是 `v<version>`。发版脚本会自动把它标成
+GitHub prerelease，不更新 `latest`，Docker 镜像也只打版本 tag，不打 `:latest`。
+预发布版本的版本比较按语义化版本处理：`0.3.0-rc.1 < 0.3.0`，所以 RC 装好后
+可以正常收到正式版 0.3.0 的自动更新；反过来的 0.2.0 不会因为 RC 被推送到
+stable `latest.json` 而收到它。
+
 ### 版本只升不降
 
 App 只接受「版本号更大，或版本号相同但 build 更大」的清单，否则静默忽略。
+版本比较按语义化版本处理预发布后缀（`0.3.0-rc.1 < 0.3.0`），build metadata 忽略。
 发布带 bug 的版本后，只能发一个版本号更高的版本修复，不能回滚版本号。
 
 ## 首次安装包（DMG）

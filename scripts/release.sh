@@ -30,6 +30,7 @@ FEED_URL="${CTX_UPDATE_FEED:-}"
 NOTES=""
 NOTES_FILE=""
 MERGE=""
+PRERELEASE="${CTX_PRERELEASE:-}"
 REPO="${CTX_UPDATE_REPO:-celeskyking/QClip}"
 KEY_FILE="${CTX_UPDATE_KEY_FILE:-keys/update-ed25519.key}"
 PUB_FILE="${CTX_UPDATE_PUBKEY_FILE:-keys/update-ed25519.pub}"
@@ -46,6 +47,8 @@ usage: scripts/release.sh [options]
   --notes TEXT          release notes
   --notes-file FILE     read release notes from a file
   --merge FILE          inherit the other architecture from an existing latest.json
+  --prerelease          mark the GitHub release as a prerelease (not "latest")
+  --no-prerelease       force a stable release (overrides version-suffix detection)
   --repo OWNER/REPO     GitHub repository (default: celeskyking/QClip)
   -h, --help
 
@@ -66,6 +69,8 @@ while [ $# -gt 0 ]; do
     --notes) NOTES="$2"; shift 2 ;;
     --notes-file) NOTES_FILE="$2"; shift 2 ;;
     --merge) MERGE="$2"; shift 2 ;;
+    --prerelease) PRERELEASE=1; shift ;;
+    --no-prerelease) PRERELEASE=0; shift ;;
     --repo) REPO="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown argument: $1 (try --help)" >&2; exit 2 ;;
@@ -80,6 +85,12 @@ fi
 if [ -z "$VERSION" ]; then
   echo "cannot read version from internal/version/version.go" >&2
   exit 1
+fi
+if [ -z "$PRERELEASE" ]; then
+  case "$VERSION" in
+    *-*) PRERELEASE=1 ;;
+    *) PRERELEASE=0 ;;
+  esac
 fi
 
 ARCH="$(uname -m)"
@@ -244,25 +255,29 @@ case "$PUBLISH" in
     done
     ;;
   github)
-    echo "==> publish GitHub release v$VERSION on $REPO"
+    echo "==> publish GitHub release v$VERSION on $REPO (prerelease=$PRERELEASE)"
     NOTES_TMP="$OUT/notes-$VERSION.md"
     if [ -n "$NOTES_FILE" ]; then
       cp "$NOTES_FILE" "$NOTES_TMP"
     else
       printf '%s\n' "${NOTES:-QClip $VERSION}" > "$NOTES_TMP"
     fi
+    GH_FLAGS=(--latest)
+    if [ "$PRERELEASE" = "1" ]; then
+      GH_FLAGS=(--prerelease --latest=false)
+    fi
     if gh release view "v$VERSION" --repo "$REPO" >/dev/null 2>&1; then
       gh release upload "v$VERSION" "${ASSETS[@]}" --repo "$REPO" --clobber
-      gh release edit "v$VERSION" --repo "$REPO" --notes-file "$NOTES_TMP" --latest
+      gh release edit "v$VERSION" --repo "$REPO" --notes-file "$NOTES_TMP" "${GH_FLAGS[@]}"
     else
       gh release create "v$VERSION" "${ASSETS[@]}" \
-        --repo "$REPO" --title "QClip $VERSION" --notes-file "$NOTES_TMP" --latest
+        --repo "$REPO" --title "QClip $VERSION" --notes-file "$NOTES_TMP" "${GH_FLAGS[@]}"
     fi
     ;;
 esac
 
 echo
-echo "version  : $VERSION (build $BUILD)"
+echo "version  : $VERSION (build $BUILD, prerelease=$PRERELEASE)"
 echo "feed URL : $FEED_URL"
 echo "artifact : $ARTIFACT_URL"
 echo "public key (already embedded in this build): $PUBKEY"

@@ -5,6 +5,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -86,6 +87,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /", s.handleWebApp)
 	mux.HandleFunc("GET /logo.svg", s.handleWebAsset(web.Logo, "image/svg+xml"))
+	mux.HandleFunc("GET /logo-minimal.svg", s.handleWebAsset(web.LogoMinimal, "image/svg+xml"))
+	mux.HandleFunc("GET /theme.js", s.handleWebAsset(web.ThemeBoot, "application/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /app.css", s.handleWebAsset(web.CSS, "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /app.js", s.handleWebAsset(web.JS, "application/javascript; charset=utf-8"))
 
@@ -96,6 +99,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /v1/items/{id}/promote", s.requireAuth(s.handlePromote))
 	mux.Handle("DELETE /v1/items/{id}", s.requireAuth(s.handleDelete))
 	mux.Handle("POST /v1/items/{id}/restore", s.requireAuth(s.handleRestore))
+	// 本机 MCP 读到/标记条目后上报：只更新 last_seen/seen_count 和审计，
+	// 不做内容写操作，所以 read:self 令牌也可以调用。
+	mux.Handle("POST /v1/items/seen", s.requireAuth(s.handleItemsSeen))
 	mux.Handle("POST /v1/blobs", s.requireAuth(s.handleUploadBlob))
 
 	// 内容下载同时接受 bearer 与短时签名：CLI 用前者，agent 的
@@ -161,6 +167,40 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.Handler {
 	})
 }
 
+// handleItemsSeen 记录 agent 在本地读到 / 标记了哪些条目。
+// action=read 表示读到了正文；action=mark_seen 表示显式标记已读。
+func (s *Server) handleItemsSeen(w http.ResponseWriter, r *http.Request) {
+	p := principalOf(r)
+	var req struct {
+		IDs    []string `json:"ids"`
+		Action string   `json:"action"`
+	}
+	if err := decodeJSON(w, r, &req, 64<<10); err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(req.IDs) == 0 {
+		s.writeError(w, http.StatusBadRequest, "ids is required")
+		return
+	}
+	if len(req.IDs) > 50 {
+		req.IDs = req.IDs[:50]
+	}
+	if err := s.store.TouchSeen(r.Context(), p.TenantID, req.IDs); err != nil {
+		s.logError("touch seen", err)
+		s.writeError(w, http.StatusInternalServerError, "cannot record seen")
+		return
+	}
+	action := "mcp_read"
+	if req.Action == "mark_seen" {
+		action = "mcp_mark_seen"
+	}
+	s.store.Audit(r.Context(), p.TenantID, "agent", p.DeviceID, action,
+		truncate(strings.Join(req.IDs, ","), 500))
+	w.Header().Set("Cache-Control", "no-store")
+	s.writeJSON(w, http.StatusOK, map[string]any{"ok": true, "count": len(req.IDs)})
+}
+
 func principalOf(r *http.Request) model.Principal {
 	p, _ := r.Context().Value(ctxPrincipal{}).(model.Principal)
 	return p
@@ -174,7 +214,7 @@ func readOnlyRequest(r *http.Request) bool {
 		return true
 	}
 	switch r.URL.Path {
-	case "/mcp", "/v1/auth/logout":
+	case "/mcp", "/v1/auth/logout", "/v1/items/seen":
 		return true
 	}
 	return false
@@ -189,7 +229,7 @@ func (s *Server) withCommon(next http.Handler) http.Handler {
 		// 页面只有同源脚本与样式，没有任何内联代码，所以可以收紧 CSP。
 		h.Set("Content-Security-Policy",
 			"default-src 'none'; script-src 'self'; style-src 'self'; "+
-				"img-src 'self' data:; connect-src 'self'; base-uri 'none'; "+
+				"img-src 'self' data:; media-src 'self'; connect-src 'self'; base-uri 'none'; "+
 				"form-action 'none'; frame-ancestors 'none'")
 		h.Set("X-Frame-Options", "DENY")
 		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
@@ -586,14 +626,14 @@ func (s *Server) handleContent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", item.Mime)
-	w.Header().Set("Content-Length", strconv.Itoa(len(plain)))
-	if item.Kind == string(model.KindFile) {
+	// 视频/音频靠 <video>/<audio> 的元素请求读内容；给附件头会让 Safari
+	// 直接拒绝播放，所以媒体类型保持 inline，其他文件仍然强制下载。
+	if item.Kind == string(model.KindFile) && !inlineMediaMime(item.Mime) {
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", safeName(item)))
 	}
-	w.WriteHeader(http.StatusOK)
-	if _, err := w.Write(plain); err != nil {
-		s.logError("write content", err)
-	}
+	// 用 ServeContent 处理 Range：播放器拖进度条会发 206 请求，
+	// 只写整块 body 时 Safari 干脆不播。
+	http.ServeContent(w, r, safeName(item), item.CapturedAt, bytes.NewReader(plain))
 	if !signed {
 		s.store.Audit(r.Context(), p.TenantID, "agent", p.DeviceID, "read_content", itemID)
 	}
@@ -712,6 +752,13 @@ func safeName(it model.Item) string {
 	}
 	name = strings.NewReplacer(`"`, "", "\n", " ", "\r", " ").Replace(name)
 	return truncate(name, 120)
+}
+
+// inlineMediaMime 判断附件是否应该內联播放。
+// 只看 audio/ 与 video/ 两种前缀；其余类型仍按下载处理。
+func inlineMediaMime(mime string) bool {
+	m := strings.ToLower(strings.TrimSpace(strings.SplitN(mime, ";", 2)[0]))
+	return strings.HasPrefix(m, "audio/") || strings.HasPrefix(m, "video/")
 }
 
 // storeBackend 把 *store.Store 适配成 mcp.Backend。

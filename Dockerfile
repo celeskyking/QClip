@@ -1,7 +1,9 @@
-# syntax=docker/dockerfile:1
+# 镜像源可覆盖：默认 docker.io；国内构建时传 --build-arg REGISTRY=docker.m.daocloud.io。
+# 不写 # syntax 指令：避免 BuildKit 额外去 Docker Hub 拉 dockerfile frontend。
+ARG REGISTRY=docker.io
 
 # 构建阶段。go.mod/go.sum 单独一层：只改代码时不会重新下载依赖。
-FROM golang:1.27-alpine AS build
+FROM ${REGISTRY}/library/golang:1.27-alpine AS build
 WORKDIR /src
 
 # VERSION 由 compose / CI 注入，最终写进二进制（qclip version）。
@@ -22,7 +24,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
       -o /out/qclip ./cmd/qclip
 
 # 运行阶段：只要 ca 证书（HTTPS 客户端）与时区，镜像保持最小。
-FROM alpine:3.22
+FROM ${REGISTRY}/library/alpine:3.22
 
 ARG VERSION=dev
 

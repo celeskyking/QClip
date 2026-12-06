@@ -57,7 +57,7 @@ enum EncryptedUpload {
     }
 
     static func upload(data: Data, mime: String, title: String, kind: String,
-                       completion: @escaping (Result<String, Error>) -> Void) {
+                       completion: @escaping (Result<Item, Error>) -> Void) {
         let itemID = UUID().uuidString.lowercased()
 
         // 客户端生成 256 位 CEK；Swift 的 combined 表示正好是 nonce||密文||tag，
@@ -92,8 +92,11 @@ enum EncryptedUpload {
                     cek: cekB64, sha256: sha, bytes: ciphertext.count, blobKey: blobKey
                 ) { createResult in
                     switch createResult {
-                    case .success: completion(.success(itemID))
-                    case .failure(let error): completion(.failure(error))
+                    case .success(let item):
+                        LocalCache.shared.storeContent(id: item.id, data: data, mime: mime)
+                        completion(.success(item))
+                    case .failure(let error):
+                        completion(.failure(error))
                     }
                 }
             }

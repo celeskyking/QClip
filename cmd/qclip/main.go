@@ -40,7 +40,7 @@ const usage = `qclip — 跨设备粘贴板 + MCP 上下文入口
   qclip thread ...                   线程管理
   qclip share / unshare / shared     共享管理
   qclip mcp serve                    本地 stdio 桥（Agent 启动它，配置里无 token）
-  qclip mcp listen [--addr H:P]      本地 HTTP 桥（QClip.app 内置使用）
+  qclip mcp listen [--addr H:P]      本地 HTTP 转发桥（旧版 App 使用）
   qclip mcp login [--url U] [--token T]  保存本地桥配置
   qclip mcp status | logout          查看 / 删除本地桥配置
   qclip mcp-config                   打印直连 HTTP 的 MCP 配置

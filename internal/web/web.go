@@ -26,3 +26,13 @@ var JS []byte
 //
 //go:embed logo.svg
 var Logo []byte
+
+// ThemeBoot 在样式表之前恢复上次选择的主题，避免刷新时闪一下。
+//
+//go:embed theme.js
+var ThemeBoot []byte
+
+// LogoMinimal 是「简约」主题使用的无吉祥物版本标识。
+//
+//go:embed logo-minimal.svg
+var LogoMinimal []byte

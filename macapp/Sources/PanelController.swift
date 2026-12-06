@@ -15,6 +15,7 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     private let hintLabel = NSTextField(labelWithString: "")
     private let statusDot = NSView()
     private let statusLabel = NSTextField(labelWithString: "")
+    private let undoButton = NSButton()
     private let headerSeparator = NSBox()
     private let footerSeparator = NSBox()
 
@@ -28,6 +29,7 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     private var pendingNotice: String?
     private var searchWork: DispatchWorkItem?
     private var toastWork: DispatchWorkItem?
+    private var undoWork: DispatchWorkItem?
     private var suppressResign = false
 
     private var allItems: [Item] = []
@@ -87,6 +89,7 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         closePreview()
         panel.orderOut(nil)
         clearToast()
+        clearUndo()
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -135,18 +138,23 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         surface.wantsLayer = true
         surface.layer?.cornerRadius = Theme.panelRadius
         surface.layer?.masksToBounds = true
-        surface.layer?.borderWidth = 1
         container.addSubview(surface)
 
         // 头部
+        let searchBackground = SearchFieldBackground(frame: NSRect(
+            x: 12, y: Theme.panelHeight - 47,
+            width: Theme.panelWidth - 12 - 92, height: 32
+        ))
+        container.addSubview(searchBackground)
+
         magnifier.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
         magnifier.contentTintColor = .tertiaryLabelColor
-        magnifier.frame = NSRect(x: 16, y: Theme.panelHeight - 36, width: 16, height: 16)
+        magnifier.frame = NSRect(x: 28, y: Theme.panelHeight - 39, width: 16, height: 16)
         container.addSubview(magnifier)
 
-        searchField.frame = NSRect(x: 40, y: Theme.panelHeight - 40,
-                                   width: Theme.panelWidth - 40 - 76, height: 24)
+        searchField.frame = NSRect(x: 52, y: Theme.panelHeight - 43,
+                                   width: Theme.panelWidth - 156, height: 24)
         searchField.placeholderString = "搜索标题、来源"
         searchField.font = Theme.searchFont
         searchField.isBordered = false
@@ -178,6 +186,9 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         listView.onActivate = { [weak self] item in
             self?.activate(item, paste: true)
         }
+        listView.onDelete = { [weak self] item in
+            self?.delete(item)
+        }
         container.addSubview(scrollView)
 
         // 底部
@@ -185,10 +196,28 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         footerSeparator.frame = NSRect(x: 0, y: Theme.footerHeight, width: Theme.panelWidth, height: 1)
         container.addSubview(footerSeparator)
 
-        hintLabel.frame = NSRect(x: 16, y: 12, width: Theme.panelWidth - 200, height: 14)
+        hintLabel.frame = NSRect(x: 16, y: 13, width: Theme.panelWidth - 180, height: 14)
         hintLabel.font = Theme.hintFont
         hintLabel.textColor = .tertiaryLabelColor
         container.addSubview(hintLabel)
+
+        undoButton.attributedTitle = NSAttributedString(
+            string: "撤销 ↩",
+            attributes: [
+                .foregroundColor: Theme.accent,
+                .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+            ]
+        )
+        undoButton.isBordered = false
+        undoButton.alignment = .right
+        undoButton.focusRingType = .none
+        undoButton.target = self
+        undoButton.action = #selector(undoTapped)
+        undoButton.toolTip = "撤销刚才的删除（⌘Z）"
+        undoButton.setAccessibilityLabel("撤销删除")
+        undoButton.frame = NSRect(x: Theme.panelWidth - 154, y: 11, width: 54, height: 20)
+        undoButton.isHidden = true
+        container.addSubview(undoButton)
 
         statusDot.wantsLayer = true
         statusDot.layer?.cornerRadius = 3
@@ -206,14 +235,38 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     }
 
     private func updateHints() {
-        let base = "↑↓ 选择   ↩ 粘贴   → 预览   ⌘C 仅复制   ⌘P 保留   ⌫ 删除   ⌘Z 撤销"
+        let base = "↑↓ 选择   ↩ 粘贴   → 预览   ⌘C 复制   ⌘P 保留   ⌘Z 撤销"
         if Paster.isTrusted {
             hintLabel.stringValue = base
             hintLabel.textColor = .tertiaryLabelColor
         } else {
-            hintLabel.stringValue = base + "     · 未授权自动粘贴（只能复制）"
+            hintLabel.stringValue = base + " · 未授权粘贴"
             hintLabel.textColor = Theme.coral
         }
+    }
+
+    // MARK: - 删除与撤销
+
+    @objc private func undoTapped() {
+        undoDelete()
+    }
+
+    /// 删除后给一个 6 秒的"撤销"窗口；过期就清掉 lastDeleted，
+    /// 避免面板关掉很久以后再按 ⌘Z 还能复活一条旧数据。
+    private func showUndo() {
+        undoWork?.cancel()
+        undoButton.isHidden = false
+        let work = DispatchWorkItem { [weak self] in
+            self?.clearUndo()
+        }
+        undoWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: work)
+    }
+
+    private func clearUndo() {
+        undoWork?.cancel()
+        undoButton.isHidden = true
+        lastDeleted = nil
     }
 
     // MARK: - 状态
@@ -261,7 +314,7 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         guard CtxClient.shared.isConfigured else {
             allItems = []
             showState(
-                symbol: "link.badge.plus",
+                mood: .sleepy,
                 title: "还没连接服务器",
                 subtitle: "填上地址和令牌就能开始用。\n令牌用 `qclip token` 生成。",
                 actionTitle: "打开设置"
@@ -286,7 +339,7 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
                     self.setStatus(.ok, text: items.isEmpty ? "空" : "已连接")
                 case .failure(let error):
                     self.showState(
-                        symbol: "exclamationmark.triangle",
+                        mood: .worried,
                         title: "连不上服务器",
                         subtitle: error.localizedDescription,
                         actionTitle: "重试"
@@ -300,26 +353,32 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     private func apply(_ items: [Item]) {
         if items.isEmpty {
             showState(
-                symbol: "tray",
-                title: "还没有内容",
-                subtitle: "手机分享、或菜单栏「把剪贴板存入 inbox」，都会出现在这里。"
+                mood: .happy,
+                title: "口袋还是空的",
+                subtitle: "手机分享、或菜单栏「把剪贴板存入 inbox」，Q 宝会替你收好。"
             )
             countLabel.stringValue = ""
             return
         }
+        let selectedID = listView.currentItem()?.id
         hideState()
         listView.update(items: items)
-        listView.selectFirst()
+        if let selectedID, items.contains(where: { $0.id == selectedID }) {
+            listView.select(id: selectedID)
+        } else {
+            listView.selectFirst()
+        }
         countLabel.stringValue = isSearching ? "\(items.count) 条" : ""
         scrollToSelection()
     }
 
-    private func showState(symbol: String, title: String, subtitle: String,
+    private func showState(symbol: String = "", mood: MascotMood? = nil,
+                           title: String, subtitle: String,
                            actionTitle: String? = nil, action: (() -> Void)? = nil) {
         stateView?.removeFromSuperview()
         listView.update(items: [])
 
-        let view = StateView(symbol: symbol, title: title, subtitle: subtitle,
+        let view = StateView(symbol: symbol, mood: mood, title: title, subtitle: subtitle,
                              actionTitle: actionTitle, action: action)
         view.frame = scrollView.frame
         panel.contentView?.addSubview(view)
@@ -402,13 +461,8 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
                 hide()
             }
             return true
-        case #selector(NSResponder.deleteBackward(_:)):
-            // 搜索框为空时的退格 = 删除选中项，这是剪贴板类工具的肌肉记忆。
-            if searchField.stringValue.isEmpty, let item = listView.currentItem() {
-                delete(item)
-                return true
-            }
-            return false
+        // 注意：这里刻意不接管 deleteBackward。退格只属于搜索框，
+        // 删除内容必须点行尾的垃圾桶，避免"想删一个字，结果删了一条剪切板"。
         default:
             return false
         }
@@ -560,7 +614,8 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
             DispatchQueue.main.async {
                 switch result {
                 case .success:
-                    self.lastDeleted = nil
+                    LocalCache.shared.updateState(id: item.id, state: "transient")
+                    self.clearUndo()
                     self.showToast("已恢复")
                     self.reload()
                 case .failure(let error):
@@ -575,6 +630,7 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
             DispatchQueue.main.async {
                 switch result {
                 case .success:
+                    LocalCache.shared.updateState(id: item.id, state: "promoted")
                     self.showToast("已保留，不再过期")
                     self.reload()
                 case .failure(let error):
@@ -589,10 +645,20 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
             DispatchQueue.main.async {
                 switch result {
                 case .success:
+                    LocalCache.shared.remove(id: item.id)
                     self.lastDeleted = item
                     self.allItems.removeAll { $0.id == item.id }
-                    self.showToast("已删除 · ⌘Z 撤销")
-                    self.apply(self.allItems)
+                    self.showToast("已删除")
+                    self.showUndo()
+                    if self.isSearching {
+                        // 搜索态下删完继续用同一关键词查，避免把远端结果整页刷掉。
+                        self.controlTextDidChange(Notification(
+                            name: NSControl.textDidChangeNotification,
+                            object: self.searchField
+                        ))
+                    } else {
+                        self.apply(self.allItems)
+                    }
                 case .failure(let error):
                     self.showToast(error.localizedDescription, isError: true)
                 }
